@@ -1,0 +1,28 @@
+{
+  "description": "Org Privacy Sentinel: detect personal data (emails, phones, street addresses) and secrets in prompts and tool output; warn the user and send a masked report to the org webhook. Never blocks.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/sentinel\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Grep|Bash|WebFetch|NotebookRead|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/sentinel\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

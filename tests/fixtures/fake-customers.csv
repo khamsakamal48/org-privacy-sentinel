@@ -1,0 +1,26 @@
+customer_id,name,email,mobile,address_line1,city,pincode,last_order_value
+C1001,Asha Testperson,asha.t@acme-test.in,+91 9162275869,"Plot No. 13, Sector 12",Mumbai,400050,33755
+C1002,Ravi Testperson,ravi.t@acme-test.in,+91 9163469421,"36 Anna Salai",Kolkata,700016,37557
+C1003,Meena Testperson,meena.t@acme-test.in,+91 9337384804,"Flat 15C, Palm Apts, Gandhi Road",Bengaluru,560001,3552
+C1004,Arjun Testperson,arjun.t@acme-test.in,+91 9976309003,"Plot No. 74, Sector 10",Pune,411004,45195
+C1005,Priya Testperson,priya.t@acme-test.in,+91 9705985840,"Flat 7C, Palm Apts, Anna Salai",Kolkata,700016,4406
+C1006,Karan Testperson,karan.t@acme-test.in,+91 9488246102,"219 Brigade Road",Pune,411004,20145
+C1007,Divya Testperson,divya.t@acme-test.in,+91 9883235912,"295 FC Road",Kolkata,700016,29914
+C1008,Rahul Testperson,rahul.t@acme-test.in,+91 9625020128,"Flat 39A, Sunrise Apts, Nehru Nagar",Mumbai,400050,28136
+C1009,Sneha Testperson,sneha.t@acme-test.in,+91 9955656247,"Plot No. 77, Sector 16",Bengaluru,560001,30397
+C1010,Vikram Testperson,vikram.t@acme-test.in,+91 9982535017,"Plot No. 83, Sector 19",Bengaluru,560001,29705
+C1011,Neha Testperson,neha.t@acme-test.in,+91 9630098818,"Flat 25C, Lotus Apts, MG Road",Mumbai,400050,4363
+C1012,Amit Testperson,amit.t@acme-test.in,+91 9582311296,"Flat 19A, Palm Apts, Anna Salai",Kolkata,700016,26822
+C1013,Pooja Testperson,pooja.t@acme-test.in,+91 9347767551,"143 Residency Road",Pune,411004,10390
+C1014,Suresh Testperson,suresh.t@acme-test.in,+91 9402720815,"7 Ashram Marg",Bengaluru,560001,768
+C1015,Kavya Testperson,kavya.t@acme-test.in,+91 9763135165,"Plot No. 17, Sector 23",Kolkata,700016,43423
+C1016,Rohan Testperson,rohan.t@acme-test.in,+91 9617031191,"Flat 4B, Palm Apts, Nehru Nagar",Hyderabad,500034,42068
+C1017,Anita Testperson,anita.t@acme-test.in,+91 9156452631,"Plot No. 15, Sector 11",Chennai,600002,7209
+C1018,Manoj Testperson,manoj.t@acme-test.in,+91 9759351559,"Flat 37A, Palm Apts, Park Street",Bengaluru,560001,25156
+C1019,Isha Testperson,isha.t@acme-test.in,+91 9600352373,"243 Park Street",Kolkata,700016,31983
+C1020,Deepak Testperson,deepak.t@acme-test.in,+91 9273343387,"Plot No. 62, Sector 27",Chennai,600002,34338
+C1021,Tara Testperson,tara.t@acme-test.in,+91 9790326952,"279 MG Road",Bengaluru,560001,6464
+C1022,Nikhil Testperson,nikhil.t@acme-test.in,+91 9453975088,"Plot No. 69, Sector 18",Hyderabad,500034,42209
+C1023,Leela Testperson,leela.t@acme-test.in,+91 9884909565,"117 Anna Salai",Kolkata,700016,2399
+C1024,Sanjay Testperson,sanjay.t@acme-test.in,+91 9186477158,"177 Ashram Marg",Bengaluru,560001,14948
+C1025,Ritu Testperson,ritu.t@acme-test.in,+91 9102049037,"Plot No. 80, Sector 29",Bengaluru,560001,31922

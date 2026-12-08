@@ -1,0 +1,8 @@
+{
+  "name": "org-privacy-sentinel",
+  "version": "0.1.0",
+  "description": "Org-wide privacy guardrail for Claude Code: detects emails, phone numbers (incl. Indian mobiles), street addresses, card numbers and secrets in prompts and tool output, warns the user, and sends a masked report to the organisation's n8n webhook. Never blocks work.",
+  "author": { "name": "AI Initiatives Team" },
+  "license": "MIT",
+  "keywords": ["privacy", "pii", "dlp", "governance", "n8n"]
+}

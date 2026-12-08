@@ -1,0 +1,198 @@
+/**
+ * Org policy: the single source of truth for how the sentinel behaves.
+ *
+ * Unlike upstream Privacy Guard, which reads .privacy-guard.json from the
+ * user's project or home directory (so anyone could set "enabled": false),
+ * policy here comes from:
+ *   1. org-policy.json bundled in the plugin (shipped by the org), then
+ *   2. SENTINEL_* environment variables, which the org sets through Claude
+ *      Code managed settings ("env"), so they override user settings.
+ * A user's .privacy-guard.json is consulted ONLY for allowlist additions, and
+ * only when the org turns on `honorUserAllowlists`.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { ConfigLoader } from '../config/loader.js';
+import { PiiProfile, PrivacyGuardConfig, PromptGuardMode, Severity, ToolGuardConfig } from '../types/findings.js';
+
+export type ReportSeverity = 'low' | 'medium' | 'high';
+
+export interface NotifyPolicy {
+  enabled: boolean;
+  webhookUrl: string;
+  /** Sent as the value of `headerName` (n8n Header Auth credential). */
+  token: string;
+  headerName: string;
+  /**
+   * HMAC-SHA256 key. When set, every report carries X-Sentinel-Timestamp and
+   * X-Sentinel-Signature = hex(HMAC(key, timestamp + "." + body)). The key is
+   * never transmitted, so a captured request can't be altered or replayed
+   * outside the receiver's time window.
+   */
+  signingSecret: string;
+  minSeverity: ReportSeverity;
+  timeoutMs: number;
+  /** Also report secrets/API keys (gitleaks rules), not only PII. */
+  includeSecrets: boolean;
+}
+
+export interface OrgPolicy {
+  mode: PromptGuardMode;
+  piiProfile: PiiProfile;
+  streetAddress: boolean;
+  allowedDomains: string[];
+  allowedValues: string[];
+  allowedPatterns: string[];
+  disabledRules: string[];
+  toolGuard: ToolGuardConfig;
+  notify: NotifyPolicy;
+  /** Item counts at which an event is rated medium / high. */
+  severity: { mediumCount: number; highCount: number };
+  honorUserAllowlists: boolean;
+  /** Org label included in every report (useful when n8n serves several orgs). */
+  orgName: string;
+}
+
+export const DEFAULT_POLICY: OrgPolicy = {
+  mode: 'warn',
+  piiProfile: { creditCard: true, phone: true, indianPhone: true },
+  streetAddress: true,
+  allowedDomains: [],
+  allowedValues: [],
+  allowedPatterns: [],
+  disabledRules: [],
+  toolGuard: { enabled: true, preToolUse: 'off', postToolUse: 'warn', maxScanBytes: 200_000 },
+  notify: {
+    enabled: true,
+    webhookUrl: '',
+    token: '',
+    headerName: 'X-Sentinel-Token',
+    signingSecret: '',
+    minSeverity: 'low',
+    timeoutMs: 1500,
+    includeSecrets: true,
+  },
+  severity: { mediumCount: 3, highCount: 20 },
+  honorUserAllowlists: false,
+  orgName: '',
+};
+
+const SEVERITIES: ReportSeverity[] = ['low', 'medium', 'high'];
+const MODES: PromptGuardMode[] = ['warn', 'block', 'redact'];
+
+const strList = (v: unknown): string[] | undefined =>
+  Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length > 0) : undefined;
+const posInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+
+/** Merge a parsed org-policy.json over the defaults, ignoring malformed fields. */
+export function mergePolicy(base: OrgPolicy, raw: unknown): OrgPolicy {
+  const out: OrgPolicy = JSON.parse(JSON.stringify(base));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const r = raw as Record<string, unknown>;
+  if (MODES.includes(r.mode as PromptGuardMode)) out.mode = r.mode as PromptGuardMode;
+  if (r.piiProfile && typeof r.piiProfile === 'object') {
+    const p = r.piiProfile as Record<string, unknown>;
+    for (const k of ['creditCard', 'ssn', 'phone', 'indianPhone'] as const) {
+      if (typeof p[k] === 'boolean') out.piiProfile[k] = p[k] as boolean;
+    }
+  }
+  if (typeof r.streetAddress === 'boolean') out.streetAddress = r.streetAddress;
+  for (const k of ['allowedDomains', 'allowedValues', 'allowedPatterns', 'disabledRules'] as const) {
+    const l = strList(r[k]);
+    if (l) out[k] = l;
+  }
+  if (r.toolGuard && typeof r.toolGuard === 'object') {
+    const t = r.toolGuard as Record<string, unknown>;
+    if (typeof t.enabled === 'boolean') out.toolGuard.enabled = t.enabled;
+    if (t.preToolUse === 'ask' || t.preToolUse === 'deny' || t.preToolUse === 'off') out.toolGuard.preToolUse = t.preToolUse;
+    if (t.postToolUse === 'warn' || t.postToolUse === 'off') out.toolGuard.postToolUse = t.postToolUse;
+    const max = posInt(t.maxScanBytes);
+    if (max) out.toolGuard.maxScanBytes = max;
+    const sp = strList(t.sensitivePaths);
+    if (sp) out.toolGuard.sensitivePaths = sp;
+    const ap = strList(t.allowedPaths);
+    if (ap) out.toolGuard.allowedPaths = ap;
+  }
+  if (r.notify && typeof r.notify === 'object') {
+    const n = r.notify as Record<string, unknown>;
+    if (typeof n.enabled === 'boolean') out.notify.enabled = n.enabled;
+    if (typeof n.webhookUrl === 'string') out.notify.webhookUrl = n.webhookUrl;
+    if (typeof n.headerName === 'string' && n.headerName) out.notify.headerName = n.headerName;
+    if (SEVERITIES.includes(n.minSeverity as ReportSeverity)) out.notify.minSeverity = n.minSeverity as ReportSeverity;
+    const t = posInt(n.timeoutMs);
+    if (t) out.notify.timeoutMs = Math.min(t, 5000);
+    if (typeof n.includeSecrets === 'boolean') out.notify.includeSecrets = n.includeSecrets;
+  }
+  if (r.severity && typeof r.severity === 'object') {
+    const s = r.severity as Record<string, unknown>;
+    const m = posInt(s.mediumCount);
+    const h = posInt(s.highCount);
+    if (m) out.severity.mediumCount = m;
+    if (h) out.severity.highCount = h;
+  }
+  if (typeof r.honorUserAllowlists === 'boolean') out.honorUserAllowlists = r.honorUserAllowlists;
+  if (typeof r.orgName === 'string') out.orgName = r.orgName;
+  return out;
+}
+
+/** Apply SENTINEL_* environment overrides (set via managed settings "env"). */
+export function applyEnv(policy: OrgPolicy, env: NodeJS.ProcessEnv): OrgPolicy {
+  const out: OrgPolicy = JSON.parse(JSON.stringify(policy));
+  if (env.SENTINEL_WEBHOOK_URL) out.notify.webhookUrl = env.SENTINEL_WEBHOOK_URL;
+  if (env.SENTINEL_WEBHOOK_TOKEN) out.notify.token = env.SENTINEL_WEBHOOK_TOKEN;
+  if (env.SENTINEL_SIGNING_SECRET) out.notify.signingSecret = env.SENTINEL_SIGNING_SECRET;
+  if (env.SENTINEL_MIN_SEVERITY && SEVERITIES.includes(env.SENTINEL_MIN_SEVERITY as ReportSeverity)) {
+    out.notify.minSeverity = env.SENTINEL_MIN_SEVERITY as ReportSeverity;
+  }
+  if (env.SENTINEL_ORG_NAME) out.orgName = env.SENTINEL_ORG_NAME;
+  return out;
+}
+
+export function loadOrgPolicy(pluginRoot: string, env: NodeJS.ProcessEnv = process.env): OrgPolicy {
+  let policy = DEFAULT_POLICY;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(pluginRoot, 'org-policy.json'), 'utf-8'));
+    policy = mergePolicy(DEFAULT_POLICY, raw);
+  } catch {
+    // Missing or malformed org-policy.json: secure defaults still apply.
+  }
+  return applyEnv(policy, env);
+}
+
+/**
+ * Build the upstream PrivacyGuardConfig the scanner expects. User config can
+ * only ever ADD allowlist entries, and only if the org allows it.
+ */
+export function toScannerConfig(policy: OrgPolicy, cwd: string): { config: PrivacyGuardConfig; userConfigPath: string | null } {
+  const config: PrivacyGuardConfig = {
+    enabled: true,
+    mode: policy.mode,
+    allowedDomains: [...policy.allowedDomains],
+    allowedValues: [...policy.allowedValues],
+    allowedPatterns: [...policy.allowedPatterns],
+    disabledRules: [...policy.disabledRules],
+    piiProfile: { ...policy.piiProfile },
+    toolGuard: { ...policy.toolGuard },
+  };
+  let userConfigPath: string | null = null;
+  if (policy.honorUserAllowlists) {
+    userConfigPath = ConfigLoader.findConfig(cwd);
+    if (userConfigPath) {
+      const user = new ConfigLoader(userConfigPath).getConfig();
+      config.allowedDomains.push(...user.allowedDomains);
+      config.allowedValues.push(...user.allowedValues);
+      config.toolGuard = {
+        ...config.toolGuard,
+        allowedPaths: [...(config.toolGuard?.allowedPaths ?? []), ...(user.toolGuard?.allowedPaths ?? [])],
+      };
+      // allowedPatterns deliberately NOT merged: one ".*" would silence everything.
+    }
+  }
+  return { config, userConfigPath };
+}
+
+export function severityRank(s: ReportSeverity | Severity): number {
+  return s === 'critical' ? 3 : s === 'high' ? 2 : s === 'medium' ? 1 : 0;
+}

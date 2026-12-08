@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "mode": "block",
+  "allowedDomains": [
+    "example.com",
+    "localhost"
+  ],
+  "allowedValues": [],
+  "allowedPatterns": [],
+  "disabledRules": [],
+  "externalRulesMode": "coding-only",
+  "piiProfile": {
+    "creditCard": false,
+    "ssn": false,
+    "phone": false
+  },
+  "toolGuard": {
+    "enabled": true,
+    "preToolUse": "ask",
+    "postToolUse": "warn",
+    "sensitivePaths": [],
+    "allowedPaths": [],
+    "maxScanBytes": 200000
+  }
+}

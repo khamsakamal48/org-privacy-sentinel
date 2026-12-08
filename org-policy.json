@@ -1,0 +1,34 @@
+{
+  "orgName": "",
+  "mode": "warn",
+  "piiProfile": {
+    "creditCard": true,
+    "phone": true,
+    "indianPhone": true,
+    "ssn": false
+  },
+  "streetAddress": true,
+  "allowedDomains": [],
+  "allowedValues": [],
+  "allowedPatterns": [],
+  "disabledRules": [],
+  "toolGuard": {
+    "enabled": true,
+    "preToolUse": "off",
+    "postToolUse": "warn",
+    "maxScanBytes": 200000
+  },
+  "notify": {
+    "enabled": true,
+    "webhookUrl": "",
+    "headerName": "X-Sentinel-Token",
+    "minSeverity": "low",
+    "timeoutMs": 1500,
+    "includeSecrets": true
+  },
+  "severity": {
+    "mediumCount": 3,
+    "highCount": 20
+  },
+  "honorUserAllowlists": false
+}

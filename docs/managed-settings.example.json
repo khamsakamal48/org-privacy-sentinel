@@ -1,0 +1,21 @@
+{
+  "extraKnownMarketplaces": {
+    "org-ai-guardrails": {
+      "source": { "source": "github", "repo": "YOUR-ORG/org-privacy-sentinel" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "org-privacy-sentinel@org-ai-guardrails": true
+  },
+  "strictKnownMarketplaces": [
+    { "source": "github", "repo": "YOUR-ORG/*" }
+  ],
+  "env": {
+    "SENTINEL_WEBHOOK_URL": "https://n8n.YOUR-DOMAIN/webhook/org-privacy-sentinel",
+    "SENTINEL_WEBHOOK_TOKEN": "REPLACE-WITH-LONG-RANDOM-TOKEN",
+    "SENTINEL_SIGNING_SECRET": "REPLACE-WITH-SEPARATE-LONG-RANDOM-SECRET",
+    "SENTINEL_ORG_NAME": "YOUR-ORG",
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"
+  }
+}

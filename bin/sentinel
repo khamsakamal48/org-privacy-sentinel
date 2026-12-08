@@ -1,0 +1,26 @@
+#!/bin/sh
+# Launcher: picks the prebuilt standalone binary for this OS/CPU, so employee
+# machines need neither Node.js nor Python. Falls back to Node + dist/ when a
+# developer has Node installed. Fails open (exit 0, no output) if nothing fits.
+dir=$(cd "$(dirname "$0")" && pwd)
+os=$(uname -s 2>/dev/null)
+arch=$(uname -m 2>/dev/null)
+case "$arch" in
+  x86_64|amd64) arch=x64 ;;
+  aarch64|arm64) arch=arm64 ;;
+esac
+case "$os" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) bin="$dir/sentinel-windows-$arch.exe" ;;
+  Darwin) bin="$dir/sentinel-darwin-$arch" ;;
+  Linux) bin="$dir/sentinel-linux-$arch" ;;
+  *) bin="" ;;
+esac
+if [ -n "$bin" ] && [ -f "$bin" ]; then
+  [ -x "$bin" ] || chmod +x "$bin" 2>/dev/null
+  exec "$bin"
+fi
+if command -v node >/dev/null 2>&1 && [ -f "$dir/../dist/sentinel/cli.js" ]; then
+  exec node "$dir/../dist/sentinel/cli.js"
+fi
+cat >/dev/null
+exit 0

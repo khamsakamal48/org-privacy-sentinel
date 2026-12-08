@@ -1,0 +1,12 @@
+{
+  "name": "org-ai-guardrails",
+  "owner": { "name": "AI Initiatives Team" },
+  "plugins": [
+    {
+      "name": "org-privacy-sentinel",
+      "source": "./",
+      "description": "Org-wide privacy guardrail: detects personal data in Claude Code prompts and tool output and reports (masked) to the org's n8n webhook. Never blocks.",
+      "version": "0.1.0"
+    }
+  ]
+}

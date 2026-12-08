@@ -1,0 +1,230 @@
+/**
+ * Org Privacy Sentinel: single hook entry point for UserPromptSubmit and
+ * PostToolUse. Compiled to a standalone binary (bun build --compile) so no
+ * Node.js or Python is needed on employee machines.
+ *
+ * Behaviour (default org policy):
+ *   - never blocks: shows the user a notice and nudges Claude not to repeat values
+ *   - sends a masked incident report to the org's n8n webhook
+ *   - fails open: any internal error exits 0 with no output
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { buildScanner, getCacheDir, readPluginVersion } from '../hook/setup.js';
+import { buildHookResponse } from '../hook/response.js';
+import { recordPrompt } from '../hook/stats.js';
+import { collectText, resolveToolGuardConfig } from '../hook/tool-guard.js';
+import { Finding, ScanResult } from '../types/findings.js';
+import { scanAddresses } from './address.js';
+import { OrgPolicy, loadOrgPolicy, toScannerConfig } from './policy.js';
+import { Report, ReportContext, buildReport, sendReport, shouldNotify } from './report.js';
+
+interface HookPayload {
+  hook_event_name?: string;
+  session_id?: string;
+  cwd?: string;
+  prompt?: string;
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  tool_response?: unknown;
+}
+
+const DEBUG = process.env.PRIVACY_GUARD_DEBUG === '1' || process.env.SENTINEL_DEBUG === '1';
+
+function debugLog(line: string): void {
+  if (!DEBUG) return;
+  try {
+    const dir = getCacheDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'sentinel-debug.log'), `[${new Date().toISOString()}] ${line}\n`);
+  } catch {
+    // never let logging affect the session
+  }
+}
+
+export function resolvePluginRoot(): string {
+  if (process.env.CLAUDE_PLUGIN_ROOT) return process.env.CLAUDE_PLUGIN_ROOT;
+  // Compiled binary lives in <root>/bin/.
+  const exeDir = path.dirname(process.execPath);
+  if (fs.existsSync(path.join(exeDir, '..', 'org-policy.json'))) return path.resolve(exeDir, '..');
+  // Running from dist/sentinel/main.js under Node.
+  try {
+    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  } catch {
+    return process.cwd();
+  }
+}
+
+// --- outbox: reports that could not be delivered are retried later ---------
+
+const OUTBOX_MAX_LINES = 500;
+
+function outboxPath(): string {
+  return path.join(getCacheDir(), 'sentinel-outbox.jsonl');
+}
+
+function queueReport(report: Report): void {
+  try {
+    fs.mkdirSync(getCacheDir(), { recursive: true });
+    const p = outboxPath();
+    let lines: string[] = [];
+    try {
+      lines = fs.readFileSync(p, 'utf-8').split('\n').filter(Boolean);
+    } catch {
+      // empty outbox
+    }
+    lines.push(JSON.stringify(report));
+    fs.writeFileSync(p, lines.slice(-OUTBOX_MAX_LINES).join('\n') + '\n');
+  } catch {
+    // best-effort
+  }
+}
+
+async function flushOutbox(policy: OrgPolicy): Promise<void> {
+  let lines: string[];
+  try {
+    lines = fs.readFileSync(outboxPath(), 'utf-8').split('\n').filter(Boolean);
+  } catch {
+    return;
+  }
+  if (lines.length === 0) return;
+  const batch = lines.slice(0, 20);
+  const results = await Promise.all(
+    batch.map(async (l) => {
+      try {
+        const r = JSON.parse(l) as Report;
+        return (await sendReport(r, policy.notify)) !== 'failed';
+      } catch {
+        return true; // drop unparsable lines
+      }
+    })
+  );
+  const remaining = [...batch.filter((_, i) => !results[i]), ...lines.slice(20)];
+  try {
+    fs.writeFileSync(outboxPath(), remaining.length ? remaining.join('\n') + '\n' : '');
+  } catch {
+    // best-effort
+  }
+}
+
+// --- messages ---------------------------------------------------------------
+
+function describeCounts(findings: Finding[]): string {
+  const counts = new Map<string, number>();
+  for (const f of findings) counts.set(f.title, (counts.get(f.title) ?? 0) + 1);
+  return [...counts.entries()].map(([t, n]) => `${n} × ${t}`).join(', ');
+}
+
+function userNotice(where: string, findings: Finding[], dataset: ReportContext['dataset'], notified: boolean): string {
+  const parts = [`🛡️ Privacy Sentinel: personal or sensitive data detected in ${where} (${describeCounts(findings) || 'address dataset'}).`];
+  if (dataset) parts.push(`It looks like a table with an "${dataset.column}" column (~${dataset.rows} rows).`);
+  parts.push(
+    notified
+      ? 'Your work is not blocked. A masked notice (types and counts only, no actual values) has been sent to the data-protection team.'
+      : 'Your work is not blocked. This has been logged for the data-protection team.'
+  );
+  parts.push('Where possible, use anonymised or sample data with AI tools.');
+  return parts.join(' ');
+}
+
+const CLAUDE_CONTEXT =
+  'Org Privacy Sentinel detected personal data (e.g. emails, phone numbers, street addresses) in this content. ' +
+  'Follow data-minimisation: do not repeat, quote, or echo full personal values in your replies, logs, or generated ' +
+  'artifacts unless the user explicitly needs them for the task; prefer aggregates, counts, or masked values ' +
+  '(e.g. r***@domain.com, ******3210), and suggest anonymised sample data where appropriate.';
+
+// --- core -------------------------------------------------------------------
+
+export interface Analysis {
+  findings: Finding[];
+  dataset: ReportContext['dataset'];
+  upstream: ScanResult;
+}
+
+export function analyse(text: string, policy: OrgPolicy, scanner: ReturnType<typeof buildScanner>, maxChars: number): Analysis {
+  const upstream = scanner.scan(text);
+  let findings = upstream.findings;
+  if (!policy.notify.includeSecrets) findings = findings.filter((f) => f.category === 'pii' || f.category === 'financial');
+  let dataset: Analysis['dataset'] = null;
+  if (policy.streetAddress) {
+    const addr = scanAddresses(text, maxChars);
+    findings = [...findings, ...addr.findings];
+    dataset = addr.dataset;
+  }
+  return { findings, dataset, upstream };
+}
+
+async function deliver(report: Report, policy: OrgPolicy): Promise<boolean> {
+  if (!shouldNotify(report, policy.notify)) return false;
+  const status = await sendReport(report, policy.notify);
+  if (status === 'sent') {
+    await flushOutbox(policy);
+    return true;
+  }
+  queueReport(report);
+  return true; // queued counts as "will be notified"
+}
+
+export async function run(raw: string): Promise<string | null> {
+  const input = JSON.parse(raw) as HookPayload;
+  const event = input.hook_event_name ?? '';
+  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+  const root = resolvePluginRoot();
+  const policy = loadOrgPolicy(root);
+  const { config } = toScannerConfig(policy, cwd);
+  const guard = resolveToolGuardConfig(config.toolGuard);
+  const version = readPluginVersion(path.join(root, 'package.json'));
+  const scanner = buildScanner({
+    config,
+    configPath: null,
+    defaultRulesPath: path.join(root, 'data', 'gitleaks-rules.json'),
+    version,
+    maxScanLength: guard.maxScanBytes,
+  });
+
+  if (event === 'UserPromptSubmit') {
+    const text = typeof input.prompt === 'string' ? input.prompt : '';
+    if (!text) return null;
+    const a = analyse(text, policy, scanner, guard.maxScanBytes);
+    recordPrompt(getCacheDir(), input.session_id, a.upstream);
+    if (a.findings.length === 0 && !a.dataset) return null;
+    const report = buildReport(a.findings, { source: 'prompt', hookEvent: event, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version }, policy);
+    const notified = await deliver(report, policy);
+    debugLog(`${event}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
+    if (policy.mode !== 'warn') {
+      const blocking = buildHookResponse({ ...a.upstream, findings: a.findings }, policy.mode);
+      return blocking ? JSON.stringify(blocking) : null;
+    }
+    return JSON.stringify({
+      systemMessage: userNotice('your prompt', a.findings, a.dataset, notified),
+      hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: CLAUDE_CONTEXT },
+    });
+  }
+
+  if (event === 'PostToolUse') {
+    if (!guard.enabled) return null;
+    const ti = input.tool_input ?? {};
+    const filePath = typeof ti.file_path === 'string' ? ti.file_path : typeof ti.path === 'string' ? ti.path : undefined;
+    const text = collectText(input.tool_response, guard.maxScanBytes);
+    if (!text) return null;
+    const a = analyse(text, policy, scanner, guard.maxScanBytes);
+    if (a.findings.length === 0 && !a.dataset) return null;
+    const report = buildReport(
+      a.findings,
+      { source: 'tool_output', hookEvent: event, toolName: input.tool_name, filePath, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version },
+      policy
+    );
+    const notified = await deliver(report, policy);
+    debugLog(`${event} ${input.tool_name}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
+    if (guard.postToolUse === 'off') return null;
+    const where = filePath ? `${input.tool_name} of ${path.basename(filePath)}` : `${input.tool_name ?? 'tool'} output`;
+    return JSON.stringify({
+      systemMessage: userNotice(where, a.findings, a.dataset, notified),
+      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: CLAUDE_CONTEXT },
+    });
+  }
+
+  return null;
+}

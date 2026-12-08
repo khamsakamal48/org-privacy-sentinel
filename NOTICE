@@ -1,0 +1,9 @@
+org-privacy-sentinel is a fork of claude-code-privacy-guard
+  https://github.com/datumbrain/claude-code-privacy-guard (commit 5e41b47, 2026-11-19)
+  Copyright (c) Datum Brain, MIT License (see LICENSE).
+Bundled secret-detection rules derive from gitleaks (MIT), see data/gitleaks-LICENSE.
+
+Changes in this fork: org-locked policy (org-policy.json + SENTINEL_* env),
+n8n webhook reporting with masked payloads and offline outbox, Indian mobile
+number detector, street-address and address-column dataset detector, severity
+rating, warn-only defaults, standalone binaries (no Node/Python on endpoints).
