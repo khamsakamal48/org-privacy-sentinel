@@ -43,3 +43,7 @@ coverage/
 docs/ceo-briefing-*.html
 dist/
 site/
+
+# Raw binaries are too big for GitHub; only the gzipped ones are committed
+bin/sentinel-*
+!bin/sentinel-*.gz

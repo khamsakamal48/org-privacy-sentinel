@@ -41,10 +41,20 @@ jobs:
           bun-version: 1.3.0
       - run: npm ci
       - run: npm run build:bin
+      - name: Gzip binaries (GitHub rejects files over 100 MB)
+        run: |
+          for f in bin/sentinel-*; do gzip -9 -f "$f"; done
+          echo "${GITHUB_SHA::12}" > bin/BUILD_ID
+          ls -la bin/
+          for f in bin/*.gz; do
+            [ "$(stat -c %s "$f")" -lt 95000000 ] || { echo "::error::$f is still too large"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: sentinel-binaries
-          path: bin/sentinel-*
+          path: |
+            bin/sentinel-*.gz
+            bin/BUILD_ID
 
   smoke-windows:
     needs: binaries
@@ -60,6 +70,10 @@ jobs:
           path: bin
       - name: Run the hook exactly as Claude Code would (sh launcher -> .exe)
         run: |
+          echo "First run (unpacks the .exe.gz into the cache):"
+          start=$(date +%s%N)
+          sh bin/sentinel < tests/fixtures/smoke-prompt.json | grep -q "Privacy Sentinel" || { echo "::error::first run produced no warning"; exit 1; }
+          echo "first_run_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
           start=$(date +%s%N)
           out=$(sh bin/sentinel < tests/fixtures/smoke-prompt.json)
           end=$(date +%s%N)
@@ -82,7 +96,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bin/
-          git update-index --chmod=+x bin/sentinel bin/sentinel-linux-x64 bin/sentinel-linux-arm64 bin/sentinel-darwin-arm64
+          git add -f bin/sentinel-*.gz bin/BUILD_ID
+          git update-index --chmod=+x bin/sentinel
           git commit -m "Build sentinel binaries (${GITHUB_SHA::7})" || echo "nothing to commit"
           git push

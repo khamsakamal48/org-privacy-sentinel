@@ -18,7 +18,7 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
    - `smoke-windows`: runs the `.exe` on a real Windows machine through the same `sh` launcher Claude Code uses. It checks that a warning comes out and that nothing is blocked. The log prints `elapsed_ms`, which should be under about 300 ms.
 
    If anything is red, copy the log to me and I'll fix it.
-4. Still in Actions, click **Run workflow** with **"Commit the built binaries" ticked**. This commits the binaries into `bin/`, and from then on the repo is installable.
+4. Still in Actions, click **Run workflow** with **"Commit the built binaries" ticked**. This commits the binaries into `bin/` as `.gz` files (the raw .exe is 114 MB, over GitHub's 100 MB limit). On first use the launcher unpacks the right one into `~/.cache/org-privacy-sentinel/` (on Windows, `%USERPROFILE%\.cache\...`). From then on the repo is installable.
 
 ## Part B: The n8n intake webhook (already built; about 5 minutes to finish)
 

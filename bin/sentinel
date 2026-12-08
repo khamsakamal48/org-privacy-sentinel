@@ -2,7 +2,12 @@
 # Launcher: picks the prebuilt standalone binary for this OS/CPU, so employee
 # machines need neither Node.js nor Python. Falls back to Node + dist/ when a
 # developer has Node installed. Fails open (exit 0, no output) if nothing fits.
+# Binaries are committed gzipped (GitHub's 100 MB file limit); the first run
+# unpacks the one for this machine into a per-build cache folder.
 dir=$(cd "$(dirname "$0")" && pwd)
+# The binary may run from the cache folder, so tell it where the plugin lives.
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(dirname "$dir")}"
+export CLAUDE_PLUGIN_ROOT
 os=$(uname -s 2>/dev/null)
 arch=$(uname -m 2>/dev/null)
 case "$arch" in
@@ -15,6 +20,21 @@ case "$os" in
   Linux) bin="$dir/sentinel-linux-$arch" ;;
   *) bin="" ;;
 esac
+if [ -n "$bin" ] && [ ! -f "$bin" ] && [ -f "$bin.gz" ]; then
+  id=$(cat "$dir/BUILD_ID" 2>/dev/null || echo dev)
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/org-privacy-sentinel/$id"
+  target="$cache/$(basename "$bin")"
+  if [ ! -f "$target" ]; then
+    tmp="$target.$$"
+    if mkdir -p "$cache" 2>/dev/null && gzip -dc "$bin.gz" > "$tmp" 2>/dev/null; then
+      chmod +x "$tmp" 2>/dev/null
+      mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp"
+    else
+      rm -f "$tmp" 2>/dev/null
+    fi
+  fi
+  bin="$target"
+fi
 if [ -n "$bin" ] && [ -f "$bin" ]; then
   [ -x "$bin" ] || chmod +x "$bin" 2>/dev/null
   exec "$bin"
