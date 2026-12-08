@@ -11,7 +11,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
 import { buildScanner, getCacheDir, readPluginVersion } from '../hook/setup.js';
 import { buildHookResponse } from '../hook/response.js';
 import { recordPrompt } from '../hook/stats.js';
@@ -49,12 +48,9 @@ export function resolvePluginRoot(): string {
   // Compiled binary lives in <root>/bin/.
   const exeDir = path.dirname(process.execPath);
   if (fs.existsSync(path.join(exeDir, '..', 'org-policy.json'))) return path.resolve(exeDir, '..');
-  // Running from dist/sentinel/main.js under Node.
-  try {
-    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  } catch {
-    return process.cwd();
-  }
+  // Running from dist/sentinel/cli.js under Node.
+  if (process.argv[1]) return path.resolve(path.dirname(process.argv[1]), '..', '..');
+  return process.cwd();
 }
 
 // --- outbox: reports that could not be delivered are retried later ---------
