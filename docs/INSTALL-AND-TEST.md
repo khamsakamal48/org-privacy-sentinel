@@ -10,16 +10,8 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
 
 ## Part A: Build the .exe (from your browser, plus git which you already have)
 
-1. On GitHub, create a **private** repo in your org, for example `YOUR-ORG/org-privacy-sentinel`.
-2. From this folder, push the code. Only git is used, nothing gets installed:
-   ```sh
-   cd "~/OneDrive/AI Workshop/Data Security Plugin"
-   git init -b main
-   git add .
-   git commit -m "Org Privacy Sentinel v0.1.0 (fork of datumbrain/claude-code-privacy-guard)"
-   git remote add origin git@github.com:YOUR-ORG/org-privacy-sentinel.git
-   git push -u origin main
-   ```
+1. **Done:** the private repo is https://github.com/khamsakamal48/org-privacy-sentinel. Push later changes from this folder with `git push`.
+2. **Done:** the first CI run was green. The tests passed, the binaries were built, and the Windows smoke test passed.
 3. On GitHub, open **Actions → "Test and build binaries"**. The push starts it automatically. Wait for all jobs to go green:
    - `test`: the unit tests, including the new detectors
    - `binaries`: builds `sentinel-windows-x64.exe`, `sentinel-linux-x64` (for the Cowork VM), `-linux-arm64` and `-darwin-arm64`
@@ -28,15 +20,38 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
    If anything is red, copy the log to me and I'll fix it.
 4. Still in Actions, click **Run workflow** with **"Commit the built binaries" ticked**. This commits the binaries into `bin/`, and from then on the repo is installable.
 
-## Part B: A test webhook in n8n (5 minutes)
+## Part B: The n8n intake webhook (already built; about 5 minutes to finish)
 
-Use this for testing; the full routing workflow comes later.
-1. Create a new workflow with a **Webhook** node:
-   - Method **POST**, path `org-privacy-sentinel`
-   - Authentication **Header Auth**, with name `X-Sentinel-Token` and value set to a long random string
-   - Respond **Immediately**
-2. Activate it and copy the **Production URL**.
-3. Keep the token handy for Part C.
+The workflow **"AI Champions - Privacy Sentinel Intake"** (ID `fW80pLT1w0OQPtAB`) is on https://n8n.iitbacr.space. It is **inactive** until you add the two secrets.
+
+**How the handshake works.** Every laptop runs the same plugin and calls the same URL, so the plugin proves each report three ways:
+1. HTTPS plus the **`X-Sentinel-Token`** header. n8n checks it before the workflow runs, and a missing or wrong token gets **403**.
+2. An **HMAC-SHA256 signature** over `timestamp + "." + body`, sent as `X-Sentinel-Timestamp` and `X-Sentinel-Signature`. If the signature is bad, the report has been altered in transit, or the timestamp is more than 5 minutes off (a replay), the plugin gets **401** and nothing is logged.
+3. **Schema checks.** `schema` must be `org-privacy-sentinel/v1`, `severity` must be low, medium or high, and `summary.total` must be a number.
+
+Accepted reports get a **202** reply and are logged to the data table **"AI Champions - PII Alerts"**. **High and medium** reports also send an email from *Kamal Outlook Account* to kamal.hamza@iitbacr.com. Low reports are only logged.
+
+**Steps:**
+1. Both secrets are in `~/.config/org-privacy-sentinel/secrets.env` on Kamal's Linux machine (chmod 600). Open it in a text editor. Don't paste it into chat, tickets or AI tools.
+2. n8n → **Credentials**:
+   - **"AI Champions Sentinel - Webhook Token"** (Header Auth): name `X-Sentinel-Token`, value = `SENTINEL_WEBHOOK_TOKEN`.
+   - **"AI Champions Sentinel - Signing Key"** (Crypto): Hmac Secret = `SENTINEL_SIGNING_SECRET`.
+3. Open the workflow and **Activate** it.
+4. Check the handshake from Kamal's machine. This needs only bash, curl and openssl, and never prints the secrets:
+   ```bash
+   scripts/send-test-report.sh
+   ```
+   All five checks should say PASS:
+   - valid gets 202, and an email arrives
+   - no token gets 403
+   - wrong token gets 403
+   - bad signature gets 401
+   - old timestamp gets 401
+5. **Optional hardening:**
+   - In the Webhook node, set **Options → IP(s) Whitelist** to your office or VPN egress IPs.
+   - Rotate both secrets if a laptop is lost or someone leaves. Generate them with `openssl rand -hex 32`, then update the n8n credentials and the managed settings together.
+
+> **Limits:** the token and signing key sit on every laptop, so a determined insider could forge or suppress reports. The handshake keeps outsiders, tampering and replays out. It does not stop a malicious admin of their own PC.
 
 ## Part C: Test on one Windows laptop (fake data only)
 
@@ -51,7 +66,7 @@ Follow `docs/phase0-spike.md`. It answers the open questions (does the Code tab 
 ### C2. Install the plugin for that one user
 In Claude Desktop, open the **Code** tab and start a session in `C:\sentinel-test`, then type:
 ```
-/plugin marketplace add YOUR-ORG/org-privacy-sentinel
+/plugin marketplace add khamsakamal48/org-privacy-sentinel
 /plugin install org-privacy-sentinel@org-ai-guardrails
 ```
 Then **restart the session**.
@@ -63,9 +78,10 @@ Then **restart the session**.
    ```json
    {
      "env": {
-       "SENTINEL_WEBHOOK_URL": "https://YOUR-N8N-HOST/webhook/org-privacy-sentinel",
-       "SENTINEL_WEBHOOK_TOKEN": "THE-TOKEN-FROM-PART-B",
-       "SENTINEL_ORG_NAME": "YOUR-ORG",
+       "SENTINEL_WEBHOOK_URL": "https://n8n.iitbacr.space/webhook/ai-champions/pii-report",
+       "SENTINEL_WEBHOOK_TOKEN": "<SENTINEL_WEBHOOK_TOKEN from secrets.env>",
+       "SENTINEL_SIGNING_SECRET": "<SENTINEL_SIGNING_SECRET from secrets.env>",
+       "SENTINEL_ORG_NAME": "IITB ACR",
        "SENTINEL_DEBUG": "1"
      }
    }
@@ -99,7 +115,7 @@ Then **restart the session**.
 
 ## Part D: Roll out to the team (after a successful pilot)
 
-1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with your repo, webhook URL and token filled in. This force-enables the plugin for everyone, and users can't switch it off.
+1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with the webhook URL, token and signing secret filled in. This force-enables the plugin for everyone, and users can't switch it off.
 2. **Organization settings → Plugins**: set the plugin to **Required**, so it also loads in Cowork.
 3. Tell the team beforehand. Say what is monitored, that work is **never blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.
 4. Pilot with 3–5 people for 1–2 weeks and tune false positives in `org-policy.json`: add internal domains to `allowedDomains`, and add rule IDs to `disabledRules`. Then roll out to everyone.
@@ -108,6 +124,6 @@ Then **restart the session**.
 | Symptom | Likely cause and fix |
 |---|---|
 | No notice at all | Check the plugin is installed (`/plugin`) and that you restarted the session. Then set `SENTINEL_DEBUG=1` and check the debug log |
-| Notice appears, but no n8n execution | The webhook URL or token is wrong, the workflow isn't active, or a firewall is in the way. Reports queue in `%LOCALAPPDATA%\claude-code-privacy-guard\sentinel-outbox.jsonl` and retry later |
+| Notice appears, but no n8n execution | The webhook URL, token or signing secret is wrong (n8n answers 403 for a bad token and 401 for a bad signature; check the Executions list), the workflow isn't active, or a firewall is in the way. Reports queue in `%LOCALAPPDATA%\claude-code-privacy-guard\sentinel-outbox.jsonl` and retry later |
 | Windows Defender or SmartScreen blocks `sentinel-windows-x64.exe` | We'll need to code-sign the binary. Tell me |
 | Too many alerts for one internal email domain | Add it to `allowedDomains` in `org-policy.json`, commit, and the plugin auto-updates |
