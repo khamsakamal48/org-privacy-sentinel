@@ -70,7 +70,6 @@ In Claude Desktop, open the **Code** tab and start a session in `C:\sentinel-tes
 /plugin install org-privacy-sentinel@org-ai-guardrails
 ```
 Then **restart the session**.
-- The repo is private. If adding the marketplace fails with an authentication error, sign in to GitHub on that machine first (Git Credential Manager comes with Git for Windows).
 - Another option is to download the repo as a ZIP, unzip it to `C:\org-privacy-sentinel`, and run `/plugin marketplace add C:\org-privacy-sentinel`.
 
 ### C3. Point it at your webhook (just for this test user)
@@ -115,7 +114,7 @@ Then **restart the session**.
 
 ## Part D: Roll out to the team (after a successful pilot)
 
-0. Make sure every laptop can clone the repo. It is private on a personal account today: either make it public (it holds no secrets) or move it to an org GitHub account. See README → Deploy → Prerequisites.
+0. The repo is public, so laptops need no GitHub login to install the plugin.
 1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with the webhook URL, token and signing secret filled in. This force-enables the plugin for everyone, and users can't switch it off.
 2. **Organization settings → Plugins**: set the plugin to **Required**, so it also loads in Cowork.
 3. Tell the team beforehand. Say what is monitored, that work is **never blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.

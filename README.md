@@ -71,9 +71,7 @@ Staff never download, unzip or double-click anything. The `.exe` is an internal 
 ## Deploy
 
 ### Prerequisites (one-time)
-1. **Make the repo reachable from every laptop.** Claude Code clones the plugin with the laptop's own git credentials. This repo is **private on a personal account**, so an employee's machine can't clone it. Their plugin would then silently not load, and you'd get no alerts. Pick one:
-   - **Make the repo public.** This is the simplest option and safe: the repo holds **no secrets**. The token and signing key live only in managed settings and in n8n. Only the webhook URL is visible, and it is useless without them.
-   - **Move it to an org GitHub account** and give every Claude user read access. Each laptop must then be signed in to GitHub through Git Credential Manager.
+1. **Repo reachable from every laptop: done.** Claude Code clones the plugin with the laptop's own git credentials. The repo is **public**, so no GitHub login is needed. It holds **no secrets**: the token and signing key live only in managed settings and in n8n.
 2. **Binaries committed.** In GitHub, go to **Actions → "Test and build binaries" → Run workflow**, tick **Commit the built binaries**, and check that `bin/*.gz` and `bin/BUILD_ID` exist.
 3. **n8n ready.** Fill the two credentials, activate the workflow, and run `scripts/send-test-report.sh`. All five checks should pass. See `docs/INSTALL-AND-TEST.md`, Part B.
 
