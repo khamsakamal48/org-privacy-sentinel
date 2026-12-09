@@ -115,6 +115,7 @@ Then **restart the session**.
 
 ## Part D: Roll out to the team (after a successful pilot)
 
+0. Make sure every laptop can clone the repo. It is private on a personal account today: either make it public (it holds no secrets) or move it to an org GitHub account. See README → Deploy → Prerequisites.
 1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with the webhook URL, token and signing secret filled in. This force-enables the plugin for everyone, and users can't switch it off.
 2. **Organization settings → Plugins**: set the plugin to **Required**, so it also loads in Cowork.
 3. Tell the team beforehand. Say what is monitored, that work is **never blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.
