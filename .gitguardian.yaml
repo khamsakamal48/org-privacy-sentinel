@@ -1,0 +1,15 @@
+# GitGuardian / ggshield config.
+# These paths hold FAKE credentials on purpose: they are the test fixtures and
+# detection rules of the secret scanner itself (inherited from upstream
+# datumbrain/claude-code-privacy-guard). No real secret lives in this repo; the
+# webhook token and signing key exist only in Claude managed settings and n8n.
+version: 2
+secret:
+  ignored_paths:
+    - "tests/**"
+    - "data/gitleaks-rules.json"
+    - "src/scanner/detectors.ts"
+    - "src/scanner/entropy.ts"
+    - "src/hook/response.ts"
+    - "CONTRIBUTING.md"
+    - "UPSTREAM-README.md"

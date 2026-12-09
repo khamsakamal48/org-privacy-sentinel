@@ -10,7 +10,7 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
 
 ## Part A: Build the .exe (from your browser, plus git which you already have)
 
-1. **Done:** the private repo is https://github.com/khamsakamal48/org-privacy-sentinel. Push later changes from this folder with `git push`.
+1. **Done:** the repo is https://github.com/khamsakamal48/org-privacy-sentinel. Push later changes from this folder with `git push`.
 2. **Done:** the first CI run was green. The tests passed, the binaries were built, and the Windows smoke test passed.
 3. On GitHub, open **Actions → "Test and build binaries"**. The push starts it automatically. Wait for all jobs to go green:
    - `test`: the unit tests, including the new detectors
@@ -22,7 +22,7 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
 
 ## Part B: The n8n intake webhook (already built; about 5 minutes to finish)
 
-The workflow **"AI Champions - Privacy Sentinel Intake"** (ID `fW80pLT1w0OQPtAB`) is on https://n8n.iitbacr.space. It is **inactive** until you add the two secrets.
+The workflow **"AI Champions - Privacy Sentinel Intake"** is on https://n8n.iitbacr.space. It is **inactive** until you add the two secrets.
 
 **How the handshake works.** Every laptop runs the same plugin and calls the same URL, so the plugin proves each report three ways:
 1. HTTPS plus the **`X-Sentinel-Token`** header. n8n checks it before the workflow runs, and a missing or wrong token gets **403**.
