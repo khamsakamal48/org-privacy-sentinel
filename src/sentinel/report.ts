@@ -16,7 +16,7 @@ import * as path from 'path';
 import { Finding } from '../types/findings.js';
 import { NotifyPolicy, OrgPolicy, ReportSeverity, severityRank } from './policy.js';
 
-export type ReportSource = 'prompt' | 'tool_output';
+export type ReportSource = 'prompt' | 'tool_output' | 'file_access';
 
 export interface ReportContext {
   source: ReportSource;
@@ -45,6 +45,8 @@ export interface Report {
   addressDataset: { column: string; rows: number } | null;
   /** Running totals for this Claude session on this machine, this event included. */
   sessionTotals?: { events: number; total: number; byType: Record<string, number> } | null;
+  /** For file_access reports: the file was larger than the scan cap, so counts are a lower bound. */
+  fileScan?: { truncated: boolean };
   pluginVersion: string;
 }
 

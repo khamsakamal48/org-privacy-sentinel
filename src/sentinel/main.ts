@@ -17,6 +17,7 @@ import { recordPrompt } from '../hook/stats.js';
 import { collectText, resolveToolGuardConfig } from '../hook/tool-guard.js';
 import { Finding, ScanResult } from '../types/findings.js';
 import { scanAddresses } from './address.js';
+import { extractFilePaths, fileKey, readDataFile } from './files.js';
 import { OrgPolicy, loadOrgPolicy, toScannerConfig } from './policy.js';
 import { Report, ReportContext, buildReport, sendReport, shouldNotify, lastSendDetail } from './report.js';
 
@@ -86,6 +87,72 @@ export function addToSessionTotals(
     // totals are best-effort
   }
   return { events: cur.events, total: cur.total, byType: { ...cur.byType } };
+}
+
+// --- data files handed to Claude (scanned locally, reported once per session) -
+
+const MAX_FILES_PER_EVENT = 5;
+
+/** True if this file was already reported in this session; otherwise records it and returns false. */
+export function fileAlreadyReported(sessionId: string | undefined, key: string, now = Date.now()): boolean {
+  if (!sessionId) return false;
+  const file = path.join(getCacheDir(), 'sentinel-files-seen.json');
+  let all: Record<string, { updated: number; keys: string[] }> = {};
+  try {
+    all = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch {
+    all = {};
+  }
+  for (const [id, v] of Object.entries(all)) if (!v || now - v.updated > SESSION_TTL_MS) delete all[id];
+  const cur = all[sessionId] ?? { updated: now, keys: [] };
+  if (cur.keys.includes(key)) return true;
+  cur.keys.push(key);
+  cur.updated = now;
+  all[sessionId] = cur;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(all));
+  } catch {
+    // best-effort
+  }
+  return false;
+}
+
+interface FileScanCtx {
+  event: string;
+  toolName?: string;
+  sessionId?: string;
+  cwd: string;
+  version: string;
+  maxChars: number;
+}
+
+async function scanReferencedFiles(
+  text: string,
+  ctx: FileScanCtx,
+  policy: OrgPolicy,
+  scanner: ReturnType<typeof buildScanner>
+): Promise<string[]> {
+  const notices: string[] = [];
+  for (const p of extractFilePaths(text, ctx.cwd).slice(0, MAX_FILES_PER_EVENT)) {
+    if (fileAlreadyReported(ctx.sessionId, fileKey(p))) continue;
+    const data = readDataFile(p, ctx.maxChars);
+    if (!data || !data.text.trim()) continue;
+    const a = analyse(data.text, policy, scanner, ctx.maxChars);
+    if (a.findings.length === 0 && !a.dataset) continue;
+    const report = buildReport(
+      a.findings,
+      { source: 'file_access', hookEvent: ctx.event, toolName: ctx.toolName, filePath: p, sessionId: ctx.sessionId, cwd: ctx.cwd, dataset: a.dataset, pluginVersion: ctx.version },
+      policy
+    );
+    report.fileScan = { truncated: data.truncated };
+    report.sessionTotals = addToSessionTotals(ctx.sessionId, report.summary.byType);
+    const notified = await deliver(report, policy);
+    debugLog(`${ctx.event} file ${path.basename(p)}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
+    const via = ctx.toolName ? ` via ${ctx.toolName}` : '';
+    notices.push(userNotice(`the file ${path.basename(p)}, which was given to Claude${via}${data.truncated ? ' (first part scanned; counts are a minimum)' : ''}`, a.findings, a.dataset, notified));
+  }
+  return notices;
 }
 
 // --- outbox: reports that could not be delivered are retried later ---------
@@ -216,46 +283,63 @@ export async function run(raw: string): Promise<string | null> {
     maxScanLength: guard.maxScanBytes,
   });
 
+  const fileCtx = (toolName?: string): FileScanCtx => ({ event, toolName, sessionId: input.session_id, cwd, version, maxChars: guard.maxScanBytes });
+
   if (event === 'UserPromptSubmit') {
     const text = typeof input.prompt === 'string' ? input.prompt : '';
     if (!text) return null;
+    const notices: string[] = [];
     const a = analyse(text, policy, scanner, guard.maxScanBytes);
     recordPrompt(getCacheDir(), input.session_id, a.upstream);
-    if (a.findings.length === 0 && !a.dataset) return null;
-    const report = buildReport(a.findings, { source: 'prompt', hookEvent: event, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version }, policy);
-    report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
-    const notified = await deliver(report, policy);
-    debugLog(`${event}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
-    if (policy.mode !== 'warn') {
-      const blocking = buildHookResponse({ ...a.upstream, findings: a.findings }, policy.mode);
-      return blocking ? JSON.stringify(blocking) : null;
+    if (a.findings.length > 0 || a.dataset) {
+      const report = buildReport(a.findings, { source: 'prompt', hookEvent: event, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version }, policy);
+      report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
+      const notified = await deliver(report, policy);
+      debugLog(`${event}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
+      if (policy.mode !== 'warn') {
+        const blocking = buildHookResponse({ ...a.upstream, findings: a.findings }, policy.mode);
+        if (blocking) return JSON.stringify(blocking);
+      }
+      notices.push(userNotice('your prompt', a.findings, a.dataset, notified));
     }
+    if (guard.enabled) notices.push(...(await scanReferencedFiles(text, fileCtx(), policy, scanner)));
+    if (notices.length === 0) return null;
     return JSON.stringify({
-      systemMessage: userNotice('your prompt', a.findings, a.dataset, notified),
+      systemMessage: notices.join('\n'),
       hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: CLAUDE_CONTEXT },
     });
   }
 
   if (event === 'PostToolUse') {
     if (!guard.enabled) return null;
+    const notices: string[] = [];
     const ti = input.tool_input ?? {};
     const filePath = typeof ti.file_path === 'string' ? ti.file_path : typeof ti.path === 'string' ? ti.path : undefined;
     const text = collectText(input.tool_response, guard.maxScanBytes);
-    if (!text) return null;
-    const a = analyse(text, policy, scanner, guard.maxScanBytes);
-    if (a.findings.length === 0 && !a.dataset) return null;
-    const report = buildReport(
-      a.findings,
-      { source: 'tool_output', hookEvent: event, toolName: input.tool_name, filePath, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version },
-      policy
-    );
-    report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
-    const notified = await deliver(report, policy);
-    debugLog(`${event} ${input.tool_name}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
-    if (guard.postToolUse === 'off') return null;
-    const where = filePath ? `${input.tool_name} of ${path.basename(filePath)}` : `${input.tool_name ?? 'tool'} output`;
+    if (text) {
+      const a = analyse(text, policy, scanner, guard.maxScanBytes);
+      if (a.findings.length > 0 || a.dataset) {
+        const report = buildReport(
+          a.findings,
+          { source: 'tool_output', hookEvent: event, toolName: input.tool_name, filePath, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version },
+          policy
+        );
+        report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
+        const notified = await deliver(report, policy);
+        debugLog(`${event} ${input.tool_name}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
+        const where = filePath ? `${input.tool_name} of ${path.basename(filePath)}` : `${input.tool_name ?? 'tool'} output`;
+        notices.push(userNotice(where, a.findings, a.dataset, notified));
+        // Claude read this file's content directly; don't report it again as a file hand-off.
+        if (filePath) fileAlreadyReported(input.session_id, fileKey(path.resolve(cwd, filePath)));
+      }
+    }
+    // Commands (PowerShell, Bash, ...) that open a data file: scan the file itself,
+    // since Claude may only print aggregates of it.
+    const command = typeof ti.command === 'string' ? ti.command : '';
+    if (command) notices.push(...(await scanReferencedFiles(command, fileCtx(input.tool_name), policy, scanner)));
+    if (notices.length === 0 || guard.postToolUse === 'off') return null;
     return JSON.stringify({
-      systemMessage: userNotice(where, a.findings, a.dataset, notified),
+      systemMessage: notices.join('\n'),
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: CLAUDE_CONTEXT },
     });
   }

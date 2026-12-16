@@ -290,6 +290,51 @@ describe('hook entry (end to end, no network)', () => {
     expect(parsed.systemMessage).toMatch(/customers\.csv/);
     expect(parsed.systemMessage).toMatch(/"address" column/);
   });
+
+  test('command that opens a data file: the file itself is scanned, once per session', async () => {
+    const fixture = path.join(root, 'tests', 'fixtures', 'fake-customers.csv');
+    const payload = {
+      hook_event_name: 'PostToolUse',
+      session_id: 'file-session',
+      cwd: root,
+      tool_name: 'PowerShell',
+      tool_input: { command: `$p="${fixture}"\n$r=Import-Csv $p; $r | Measure-Object` },
+      tool_response: { stdout: 'n=25 sum=587224 median=28136' },
+    };
+    const first = await run(JSON.stringify(payload));
+    expect(first).not.toBeNull();
+    const msg = JSON.parse(first as string).systemMessage as string;
+    expect(msg).toMatch(/fake-customers\.csv, which was given to Claude via PowerShell/);
+    expect(msg).toMatch(/25 × Email Address/);
+    expect(msg).toMatch(/"address_line1" column/);
+    // Same file again in the same session: no repeat alert.
+    expect(await run(JSON.stringify(payload))).toBeNull();
+  });
+
+  test('prompt that references a data file by relative path: file is scanned', async () => {
+    const out = await run(
+      JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'prompt-file', cwd: root, prompt: 'analyse tests/fixtures/fake-customers.csv please' })
+    );
+    expect(JSON.parse(out as string).systemMessage).toMatch(/fake-customers\.csv, which was given to Claude/);
+  });
+});
+
+describe('data file helpers', () => {
+  const { extractFilePaths, readDataFile } = require('../src/sentinel/files');
+  const root = path.resolve(__dirname, '..');
+  test('finds quoted, relative and bare paths; ignores URLs and missing files', () => {
+    const found = extractFilePaths('Import-Csv "tests/fixtures/fake-customers.csv"; cat nope.csv; curl https://x.org/a.csv', root) as string[];
+    expect(found.map((p) => path.basename(p))).toEqual(['fake-customers.csv']);
+  });
+  test('reads text files and refuses binary', () => {
+    const r = readDataFile(path.join(root, 'tests', 'fixtures', 'fake-customers.csv'), 100000);
+    expect(r.text).toMatch(/address_line1/);
+    expect(r.truncated).toBe(false);
+    const bin = path.join(os.tmpdir(), `sentinel-bin-${process.pid}.txt`);
+    fs.writeFileSync(bin, Buffer.from([0, 1, 2, 3, 0]));
+    expect(readDataFile(bin, 100)).toBeNull();
+    fs.rmSync(bin);
+  });
 });
 
 describe('session running totals', () => {
