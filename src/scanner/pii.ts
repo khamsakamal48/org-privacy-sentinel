@@ -150,11 +150,14 @@ export const PII_RULES: Record<keyof PiiProfile, DetectionRule> = {
     description: 'Detects Indian mobile numbers (6-9 followed by 9 digits) with optional +91/0091/0 prefix and separators',
     severity: 'medium',
     category: 'pii',
+    // Only the groupings people actually write: 10 digits together, 5+5,
+    // 3+3+4 or 4+3+3 (optional +91 / 0091 / 0 prefix). Arbitrary groupings
+    // such as "8 4363 26822" are adjacent table columns, not phone numbers.
     // Not preceded by a word char, dot, plus-run or digit separator; not
     // followed by another digit (directly or after one separator), so pieces of
     // longer digit runs (order IDs, card numbers, timestamps) never match.
     pattern:
-      /(?<![\w.+-])(?:(?:\+91|0091|91)[ .-]?|0)?[6-9](?:[ .-]?\d){9}(?![\w])(?![ .-]?\d)/g,
+      /(?<![\w.+-])(?:(?:\+91|0091|91)[ .-]?|0)?(?:[6-9]\d{9}|[6-9]\d{4}[ .-]\d{5}|[6-9]\d{2}[ .-]\d{3}[ .-]\d{4}|[6-9]\d{3}[ .-]\d{3}[ .-]\d{3})(?![\w])(?![ .-]?\d)/g,
     examples: ['+91 98765 43210', '9876543210'],
     redactionStrategy: 'token-replace',
     enabled: true,

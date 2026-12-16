@@ -53,6 +53,41 @@ export function resolvePluginRoot(): string {
   return process.cwd();
 }
 
+// --- per-session running totals (counts only, never values) ----------------
+
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+
+export function addToSessionTotals(
+  sessionId: string | undefined,
+  byType: Record<string, number>,
+  now = Date.now()
+): Report['sessionTotals'] {
+  if (!sessionId) return null;
+  const file = path.join(getCacheDir(), 'sentinel-sessions.json');
+  let all: Record<string, { updated: number; events: number; total: number; byType: Record<string, number> }> = {};
+  try {
+    all = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch {
+    all = {};
+  }
+  for (const [id, v] of Object.entries(all)) if (!v || now - v.updated > SESSION_TTL_MS) delete all[id];
+  const cur = all[sessionId] ?? { updated: now, events: 0, total: 0, byType: {} };
+  cur.events += 1;
+  for (const [k, n] of Object.entries(byType)) {
+    cur.byType[k] = (cur.byType[k] ?? 0) + n;
+    cur.total += n;
+  }
+  cur.updated = now;
+  all[sessionId] = cur;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(all));
+  } catch {
+    // totals are best-effort
+  }
+  return { events: cur.events, total: cur.total, byType: { ...cur.byType } };
+}
+
 // --- outbox: reports that could not be delivered are retried later ---------
 
 const OUTBOX_MAX_LINES = 500;
@@ -188,6 +223,7 @@ export async function run(raw: string): Promise<string | null> {
     recordPrompt(getCacheDir(), input.session_id, a.upstream);
     if (a.findings.length === 0 && !a.dataset) return null;
     const report = buildReport(a.findings, { source: 'prompt', hookEvent: event, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version }, policy);
+    report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
     const notified = await deliver(report, policy);
     debugLog(`${event}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
     if (policy.mode !== 'warn') {
@@ -213,6 +249,7 @@ export async function run(raw: string): Promise<string | null> {
       { source: 'tool_output', hookEvent: event, toolName: input.tool_name, filePath, sessionId: input.session_id, cwd, dataset: a.dataset, pluginVersion: version },
       policy
     );
+    report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
     const notified = await deliver(report, policy);
     debugLog(`${event} ${input.tool_name}: ${a.findings.length} finding(s), severity=${report.severity}, notified=${notified}`);
     if (guard.postToolUse === 'off') return null;

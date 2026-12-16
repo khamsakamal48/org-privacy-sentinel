@@ -8,7 +8,7 @@ import { lineLooksLikeAddress, scanAddresses, findAddressHeader } from '../src/s
 import { DEFAULT_POLICY, applyEnv, mergePolicy, toScannerConfig } from '../src/sentinel/policy';
 import { buildReport, maskForReport, rateSeverity, sendReport, shouldNotify, signatureHeaders } from '../src/sentinel/report';
 import * as crypto from 'crypto';
-import { run } from '../src/sentinel/main';
+import { run, addToSessionTotals } from '../src/sentinel/main';
 import { Finding } from '../src/types/findings';
 
 const inPhone = (text: string) => new PrivacyScanner([PII_RULES.indianPhone]).scan(text).findings.map((f) => f.match);
@@ -21,6 +21,8 @@ describe('Indian mobile detector', () => {
     ['098765 43210', '098765 43210'],
     ['0091 9876543210', '0091 9876543210'],
     ['mobile: 70123-45678.', '70123-45678'],
+    ['ph 987 654 3210', '987 654 3210'],
+    ['ph 9876 543 210', '9876 543 210'],
   ])('flags %s', (text, expected) => {
     expect(inPhone(text)).toEqual([expected]);
   });
@@ -28,6 +30,9 @@ describe('Indian mobile detector', () => {
   test.each([
     ['unix ts 1733700000'],
     ['order id 98765432101234'],
+    ['Mumbai            8 4363 26822'],
+    ['Kolkata           7 176504 700016'],
+    ['totals 9 29705 7 30397'],
     ['card 4111111111111111'],
     ['amount 9876543210.50'],
     ['starts with 5: 5876543210'],
@@ -284,5 +289,27 @@ describe('hook entry (end to end, no network)', () => {
     const parsed = JSON.parse(out as string);
     expect(parsed.systemMessage).toMatch(/customers\.csv/);
     expect(parsed.systemMessage).toMatch(/"address" column/);
+  });
+});
+
+describe('session running totals', () => {
+  test('accumulate per session, keep sessions apart, ignore missing ids', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-totals-'));
+    const prev = process.env.XDG_CACHE_HOME;
+    process.env.XDG_CACHE_HOME = dir;
+    try {
+      expect(addToSessionTotals('s1', { 'Email Address': 2 })).toEqual({ events: 1, total: 2, byType: { 'Email Address': 2 } });
+      expect(addToSessionTotals('s1', { 'Email Address': 1, 'Indian Mobile Number': 3 })).toEqual({
+        events: 2,
+        total: 6,
+        byType: { 'Email Address': 3, 'Indian Mobile Number': 3 },
+      });
+      expect(addToSessionTotals('s2', { 'Email Address': 1 })!.total).toBe(1);
+      expect(addToSessionTotals(undefined, { x: 1 })).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prev;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

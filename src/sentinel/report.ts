@@ -43,6 +43,8 @@ export interface Report {
   summary: { total: number; byType: Record<string, number>; categories: Record<string, number> };
   samples: { type: string; masked: string }[];
   addressDataset: { column: string; rows: number } | null;
+  /** Running totals for this Claude session on this machine, this event included. */
+  sessionTotals?: { events: number; total: number; byType: Record<string, number> } | null;
   pluginVersion: string;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "org-privacy-sentinel",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "Org-wide privacy guardrail for Claude Code (fork of datumbrain/claude-code-privacy-guard) with n8n reporting, Indian phone and street-address detection",
   "files": [
