@@ -1,0 +1,112 @@
+name: Test and build binaries
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      commit_binaries:
+        description: "Commit the built binaries into runtime/ on this branch"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm ci
+      - name: Remove previously committed binaries so only fresh builds are packaged
+        run: rm -f runtime/sentinel-*.gz*
+      - run: npm run build:bin
+      - name: Gzip binaries (GitHub rejects files over 100 MB)
+        run: |
+          for f in runtime/sentinel-*; do
+            case "$f" in *.gz) continue ;; esac
+            gzip -9 -f "$f"
+          done
+          for f in runtime/*.gz; do gzip -t "$f"; zcat "$f" | head -c 4 | od -c | head -1; done
+          echo "${GITHUB_SHA::12}" > runtime/BUILD_ID
+          ls -la runtime/
+          for f in runtime/*.gz; do
+            [ "$(stat -c %s "$f")" -lt 95000000 ] || { echo "::error::$f is still too large"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-binaries
+          path: |
+            runtime/sentinel-*.gz
+            runtime/BUILD_ID
+
+  smoke-windows:
+    needs: binaries
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove committed binaries so the smoke test runs the fresh build
+        run: rm -f runtime/sentinel-*.gz*
+      - uses: actions/download-artifact@v4
+        with:
+          name: sentinel-binaries
+          path: runtime
+      - name: Run the hook exactly as Claude Code would (sh launcher -> .exe)
+        run: |
+          echo "First run (unpacks the .exe.gz into the cache):"
+          start=$(date +%s%N)
+          sh runtime/sentinel < tests/fixtures/smoke-prompt.json | grep -q "Privacy Sentinel" || { echo "::error::first run produced no warning"; exit 1; }
+          echo "first_run_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
+          start=$(date +%s%N)
+          out=$(sh runtime/sentinel < tests/fixtures/smoke-prompt.json)
+          end=$(date +%s%N)
+          echo "$out"
+          echo "elapsed_ms=$(( (end - start) / 1000000 ))"
+          echo "$out" | grep -q "Privacy Sentinel" || { echo "::error::no warning produced"; exit 1; }
+          echo "$out" | grep -q '"decision"' && { echo "::error::hook must never block"; exit 1; } || true
+
+  commit-binaries:
+    if: github.event_name == 'workflow_dispatch' && inputs.commit_binaries
+    needs: smoke-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove old binaries (the artifact replaces them)
+        run: rm -f runtime/sentinel-*.gz*
+      - uses: actions/download-artifact@v4
+        with:
+          name: sentinel-binaries
+          path: runtime
+      - name: Commit binaries with the executable bit set
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A -f runtime/
+          git update-index --chmod=+x runtime/sentinel
+          git commit -m "Build sentinel binaries (${GITHUB_SHA::7})" || echo "nothing to commit"
+          git push

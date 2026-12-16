@@ -1,0 +1,1 @@
+{ "name": "sentinel-spike", "version": "0.0.1", "description": "Phase 0 probe: logs every hook payload to a file. Delete after testing." }
