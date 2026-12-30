@@ -1,0 +1,247 @@
+/**
+ * Blocking rules: contacts supplied by a user never reach Claude; contacts
+ * Claude finds with its own public web research may.
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { Contact, findContacts } from './contacts.js';
+import { extractBuffer, extractFile, isImage } from './extract.js';
+import { filesForCommand, findPaths, isContentFile } from './paths.js';
+import { OrgPolicy } from './policy.js';
+import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, privateUrlReason, remember } from './provenance.js';
+import { claudeAccountEmail } from './report.js';
+import { checkTranscript } from './transcript.js';
+
+export interface HookPayload {
+  hook_event_name?: string;
+  session_id?: string;
+  transcript_path?: string;
+  cwd?: string;
+  prompt?: string;
+  attachments?: { type?: string; media_type?: string; file_path?: string }[];
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  tool_response?: unknown;
+  tool_calls?: { tool_name?: string; tool_input?: Record<string, unknown>; tool_response?: unknown }[];
+}
+
+export interface Block {
+  /** Shown to the user / Claude: what was stopped, never the values. */
+  what: string;
+  contacts: Contact[];
+  /** Text of the source, for the address check in the report. */
+  text?: string;
+  filePath?: string;
+  source: 'prompt' | 'tool_output' | 'file_access';
+  /** The check could not be done, as opposed to finding something. */
+  unscannable?: string;
+  /** Data already reached the conversation; only a new chat clears it. */
+  needsNewChat?: boolean;
+}
+
+const TIME_BUDGET_MS = 45_000;
+const base = (p: string): string => path.basename(p);
+
+export class Guard {
+  private readonly started = Date.now();
+  private readonly own: string[];
+
+  constructor(private readonly policy: OrgPolicy, private readonly input: HookPayload, private readonly cwd: string) {
+    // The signed-in address is already part of every Claude Code session.
+    const mine = claudeAccountEmail();
+    this.own = mine ? [mine] : [];
+  }
+
+  find = (text: string): Contact[] =>
+    findContacts(text, { allowedDomains: this.policy.allowedDomains, allowedValues: [...this.policy.allowedValues, ...this.own] });
+
+  /** Contacts that someone supplied, i.e. not found by web research in this session. */
+  private supplied(text: string): Contact[] {
+    return dropKnown(this.input.session_id, this.find(text));
+  }
+
+  private async checkFile(p: string): Promise<Block | null> {
+    if (Date.now() - this.started > TIME_BUDGET_MS) {
+      return { what: 'more files than can be checked at once', contacts: [], source: 'file_access', filePath: p, unscannable: 'there was not enough time to check every file' };
+    }
+    const x = await extractFile(p);
+    const what = `the file "${base(p)}"`;
+    if (x.status === 'unscannable') return { what, contacts: [], source: 'file_access', filePath: p, unscannable: x.reason };
+    const contacts = this.supplied(x.text);
+    return contacts.length ? { what, contacts, text: x.text, source: 'file_access', filePath: p } : null;
+  }
+
+  private async checkFiles(paths: string[]): Promise<Block | null> {
+    let unreadable: Block | null = null;
+    for (const p of paths) {
+      const b = await this.checkFile(p);
+      // Prefer reporting real contact details over "could not be checked".
+      if (b && !b.unscannable) return b;
+      unreadable ??= b;
+    }
+    return unreadable;
+  }
+
+  /** CLAUDE.md and rules files are loaded into every conversation without a tool call. */
+  private memoryFiles(): string[] {
+    const out: string[] = [];
+    const add = (p: string, depth = 0): void => {
+      if (out.includes(p) || depth > 5) return;
+      try {
+        if (!fs.statSync(p).isFile()) return;
+        out.push(p);
+        for (const h of findPaths(fs.readFileSync(p, 'utf-8').match(/(?:^|\s)@\S+/g)?.join('\n') ?? '', path.dirname(p))) if (h.explicit) add(h.path, depth + 1);
+      } catch {
+        // absent
+      }
+    };
+    const rules = (dir: string): void => {
+      try {
+        for (const n of fs.readdirSync(dir, { recursive: true }) as string[]) if (n.endsWith('.md')) add(path.join(dir, n));
+      } catch {
+        // absent
+      }
+    };
+    for (let d = this.cwd; ; d = path.dirname(d)) {
+      for (const n of ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', path.join('.claude', 'CLAUDE.md')]) add(path.join(d, n));
+      rules(path.join(d, '.claude', 'rules'));
+      if (path.dirname(d) === d) break;
+    }
+    const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    add(path.join(cfg, 'CLAUDE.md'));
+    rules(path.join(cfg, 'rules'));
+    return out;
+  }
+
+  async prompt(): Promise<Block | null> {
+    const text = typeof this.input.prompt === 'string' ? this.input.prompt : '';
+    const typed = this.supplied(text);
+    if (typed.length) return { what: 'your message', contacts: typed, text, source: 'prompt' };
+
+    for (const a of this.input.attachments ?? []) {
+      const what = `the attached ${a.type === 'image' ? 'image' : 'document'}`;
+      if (!a.file_path) return { what, contacts: [], source: 'file_access', unscannable: 'attachments of this kind cannot be checked (save it as a file and ask Claude to read that file)' };
+      const b = await this.checkFile(a.file_path);
+      if (b) return { ...b, what };
+    }
+    if (/(?:^|\s)@[\w.-]+:[a-z][\w+.-]*:\/\/\S/i.test(text)) {
+      return { what: 'the connector resource you mentioned with @', contacts: [], source: 'prompt', unscannable: 'it would be added without a check (ask Claude to look it up instead)' };
+    }
+    const files = findPaths(text, this.cwd).filter((h) => h.explicit || isContentFile(h.path)).map((h) => h.path);
+    const f = await this.checkFiles(files);
+    if (f) return f;
+
+    for (const p of this.memoryFiles()) {
+      const b = await this.checkFile(p);
+      if (b) return { ...b, what: `the instructions file "${p}", which is loaded into every chat` };
+    }
+    const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, this.find));
+    if (leaked.length) return { what: 'this conversation', contacts: leaked, source: 'tool_output', needsNewChat: true };
+    return null;
+  }
+
+  async beforeTool(): Promise<Block | null> {
+    const tool = this.input.tool_name ?? '';
+    const ti = this.input.tool_input ?? {};
+    if (tool === 'WebFetch') {
+      const why = privateUrlReason(String(ti.url ?? ''));
+      if (why) return { what: `the link ${String(ti.url ?? '').slice(0, 80)}`, contacts: [], source: 'tool_output', unscannable: `${why}, so it is treated as private data, not public research` };
+    }
+    let files: string[] = [];
+    if (tool === 'Read' || tool === 'NotebookRead') {
+      const p = ti.file_path ?? ti.notebook_path ?? ti.path;
+      if (typeof p === 'string') {
+        const abs = path.resolve(this.cwd, p.replace(/^~(?=[\\/])/, os.homedir()));
+        // A missing file or folder is left to the tool's own error.
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) files = [abs];
+      }
+    } else if (typeof ti.command === 'string') {
+      files = filesForCommand(ti.command, this.cwd);
+    } else if (!AUTHORING_TOOLS.has(tool) && !WEB_TOOLS.has(tool) && tool !== 'Agent' && tool !== 'Task') {
+      files = findPaths(collect(ti).text, this.cwd).map((h) => h.path).filter(isContentFile);
+    }
+    const b = await this.checkFiles(files);
+    if (b) return b;
+    // Claude has only seen checked data, so contacts it writes itself are not user data.
+    remember(this.input.session_id, this.find(collect(ti).text));
+    return null;
+  }
+
+  /** Contacts in a tool result that Claude must not see. Web research is recorded as allowed instead. */
+  async result(tool: string, response: unknown): Promise<{ block: Block | null; web: Contact[] }> {
+    if (AUTHORING_TOOLS.has(tool)) return { block: null, web: [] };
+    const { text, images } = collect(response);
+    if (WEB_TOOLS.has(tool)) {
+      const web = this.find(text);
+      remember(this.input.session_id, web);
+      return { block: null, web };
+    }
+    const what = `the result of ${tool || 'a tool'}`;
+    const contacts = this.supplied(text);
+    if (contacts.length) return { block: { what, contacts, text, source: 'tool_output' }, web: [] };
+    if (tool !== 'Read') {
+      // Screenshots and other pictures returned by connectors. (Read was checked before it ran.)
+      for (const img of images) {
+        const x = Date.now() - this.started > TIME_BUDGET_MS ? { status: 'unscannable' as const, reason: 'there was not enough time to check every image' } : await extractBuffer(img);
+        if (x.status === 'unscannable') return { block: { what: `an image in ${what}`, contacts: [], source: 'tool_output', unscannable: x.reason }, web: [] };
+        const c = this.supplied(x.text);
+        if (c.length) return { block: { what: `an image in ${what}`, contacts: c, source: 'tool_output' }, web: [] };
+      }
+    }
+    return { block: null, web: [] };
+  }
+
+  /** Last gate: everything about to be sent to Claude, exactly as it would see it. */
+  async batch(): Promise<Block | null> {
+    for (const c of this.input.tool_calls ?? []) {
+      const { block } = await this.result(c.tool_name ?? '', c.tool_response);
+      if (block) return { ...block, needsNewChat: true };
+    }
+    return null;
+  }
+}
+
+/** All strings in a value, with base64 images split out. */
+export function collect(value: unknown): { text: string; images: Buffer[] } {
+  const parts: string[] = [];
+  const images: Buffer[] = [];
+  const visit = (v: unknown, depth: number): void => {
+    if (v === null || v === undefined || depth > 12) return;
+    if (typeof v === 'string') {
+      if (v.length > 200 && /^(?:data:image\/[\w+.-]+;base64,)?[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(v.slice(0, 200) + v.slice(-4))) {
+        const b = Buffer.from(v.replace(/^data:[^,]*,/, ''), 'base64');
+        if (isImage(b)) {
+          images.push(b);
+          return;
+        }
+      }
+      parts.push(v);
+      // Connectors often return JSON inside a string, with \u0040 for "@".
+    } else if (typeof v === 'number') parts.push(String(v));
+    else if (Array.isArray(v)) v.forEach((x) => visit(x, depth + 1));
+    else if (typeof v === 'object') for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k.includes('@') || /\d{8}/.test(k)) parts.push(k);
+      visit(x, depth + 1);
+    }
+  };
+  visit(value, 0);
+  return { text: parts.join('\n'), images };
+}
+
+/** Same shape as the original result, with every string withheld. */
+export function withhold(value: unknown, message: string): unknown {
+  let said = false;
+  const visit = (v: unknown, key: string): unknown => {
+    if (typeof v === 'string') {
+      if (key === 'type' || key === 'mode') return v;
+      if (said) return '';
+      said = true;
+      return message;
+    }
+    if (Array.isArray(v)) return v.map((x) => visit(x, key));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k.includes('@') || /\d{8}/.test(k) ? 'withheld' : k, visit(x, k)]));
+    return typeof v === 'number' && String(v).length >= 8 ? 0 : v;
+  };
+  return visit(value, '');
+}

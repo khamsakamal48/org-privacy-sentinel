@@ -1,17 +1,18 @@
 # Org Privacy Sentinel
 
-An org-wide privacy guardrail for **Claude Code**, covering the CLI and the Claude Desktop Code tab, plus Cowork if Phase 0 confirms hooks run there. It detects personal data in what people send to Claude and in what Claude reads:
+An org-wide privacy guardrail for **Claude Code** (CLI and the Claude Desktop Code tab).
 
-- emails
-- phone numbers, including Indian mobiles
-- **street addresses** (a city, state or country on its own is fine)
-- card numbers
-- about 200 kinds of secrets and API keys
+| What | Where it came from | Result |
+|---|---|---|
+| Email addresses, phone numbers | Typed, pasted, attached, in a file, from a command, or from a connector (Gmail, Drive, CRM) | **Blocked** before Claude sees them, and reported |
+| Email addresses, phone numbers | Found by Claude with its own web search or page fetch | Allowed. A page with 20 or more also raises an alert |
+| Street addresses, card numbers, secrets | Anywhere | Notice and report only |
+| Files that can't be checked (password-protected, damaged, over 30 MB, old `.xls`/`.doc`) | Anywhere | **Blocked**, and reported |
 
-When it finds something, it does three things and **never blocks**:
-1. Shows the user a short notice.
-2. Tells Claude to follow data minimisation: don't echo the values back.
-3. Sends a **masked** incident report to the organisation's **n8n webhook**. n8n decides who gets told: the AI Champions, the CEO digest, or a review queue.
+- **File types read:** text, CSV, JSON, HTML, Excel, Word, PowerPoint, OpenDocument, PDF (including scans), ZIP, GZIP, and PNG, JPEG, WebP, GIF and TIFF images. The type is detected from the content, so renaming a file changes nothing.
+- **Safe copy:** type `safe copy "C:\\path\\donors.xlsx"` in the chat. It is handled on the laptop and never reaches Claude. Emails and phones become codes (`EMAIL_0001`). **Names and postal addresses stay in.** The code list is saved next to it as `*.PRIVATE-KEY-do-not-share.csv`.
+- **n8n only receives masked reports.** The decision is made on the laptop, so if n8n is down, clean chats continue, donor data is still blocked, and reports are queued.
+- **If the checker itself breaks, the message is blocked.**
 
 This is a fork of [datumbrain/claude-code-privacy-guard](https://github.com/datumbrain/claude-code-privacy-guard) (MIT). See `NOTICE`; the upstream docs are in `UPSTREAM-README.md`.
 
@@ -59,14 +60,14 @@ Staff never download, unzip or double-click anything. The `.exe` is an internal 
                                           │ to %USERPROFILE%\.cache\org-privacy-sentinel\<build>\
                                           ▼
                      sentinel-windows-x64.exe  (scans, runs about 0.3 s, then exits)
-                       ├─ shows the user a notice (never blocks)
+                       ├─ blocks contacts, or shows a notice
                        └─ POSTs a masked, signed report ──▶ n8n webhook ──▶ data table + email
 ```
 
 - **What the `.exe` is.** A standalone build of the TypeScript in `src/sentinel/`. Node.js and Python aren't needed. GitHub Actions builds it on every push, and it is committed gzipped because the raw file is 114 MB, over GitHub's limit.
 - **Mac and Linux.** The launcher picks `-darwin-` or `-linux-` instead. The Linux build is used by Cowork's VM and WSL.
 - **Updates.** Push to `main`, then run the *Commit binaries* workflow. `autoUpdate: true` makes laptops pull the new version. The new `BUILD_ID` triggers a fresh unpack.
-- **If anything fails** (no binary, n8n down, a crash), the hook exits quietly and Claude carries on. Reports that couldn't be sent queue in `sentinel-outbox.jsonl` and go out with the next successful report.
+- **If n8n is unreachable**, reports queue in `sentinel-outbox.jsonl` and go out with the next successful one. **If the checker fails** (no binary, a crash, a timeout), the prompt or tool call is blocked.
 
 ## Deploy
 
@@ -89,7 +90,7 @@ Then add the webhook settings to `%USERPROFILE%\.claude\settings.json` under `"e
    - `strictKnownMarketplaces`: blocks unapproved plugin sources
    - `env`: gives every laptop the webhook URL and secrets, so nobody edits files by hand
 2. Go to **Organization settings → Plugins** and add the same plugin set to **Required**, so Cowork loads it too. This is still to be confirmed in the pilot; see `docs/phase0-spike.md`.
-3. Tell staff what is monitored, that work is never blocked, and that only masked details leave the laptop.
+3. Tell staff what is monitored, that emails and phone numbers are blocked, and that only masked details leave the laptop.
 4. Each laptop picks up the plugin the next time Claude starts, with no action from the user. Check it worked: the n8n data table should start showing new `hostname` values.
 
 ### Rotating secrets or changing the webhook
@@ -104,10 +105,12 @@ Delete the plugin entries from managed settings. Optionally, users can delete `%
 | Path | What it is |
 |---|---|
 | `org-policy.json` | Org policy, shipped in the plugin. Users **cannot** override it; their `.privacy-guard.json` is ignored unless `honorUserAllowlists` is on, and even then it can only add allowlist entries |
-| `hooks/hooks.json` | `UserPromptSubmit` and `PostToolUse` (`Read\|Grep\|Glob\|Bash\|PowerShell\|WebFetch\|NotebookRead\|mcp__.*`) → `runtime/sentinel` |
+| `hooks/hooks.json` | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolBatch`, `PreSkillShellCommand` → `runtime/sentinel`, all with `onFailure: "block"` |
 | `runtime/sentinel` | `sh` launcher. Picks `sentinel-<os>-<arch>[.exe].gz`, unpacks it once into the cache, and runs it |
 | `runtime/*.gz`, `runtime/BUILD_ID` | The built binaries, committed by CI. Don't edit them by hand |
-| `src/sentinel/` | `address.ts`, `policy.ts`, `report.ts` (masking, severity, signed n8n POST), `main.ts`, `cli.ts` |
+| `src/sentinel/` | `guard.ts` (what to block), `contacts.ts` (detector), `extract.ts` (file reading), `paths.ts`, `provenance.ts` (web research), `transcript.ts` (safety net), `safecopy.ts`, plus `address.ts`, `policy.ts`, `report.ts`, `main.ts` |
+| `native/` | Entry point of the compiled binary, with the PDF and image readers |
+| `tests/scenarios.mjs` | Bypass scenarios, run against the compiled binary |
 | `src/scanner/pii.ts` | Gains the `indianPhone` detector |
 | `scripts/send-test-report.sh` | Sends signed fake reports to n8n and checks that the handshake accepts and rejects correctly |
 | `docs/managed-settings.example.json` | What to paste into Managed settings |
@@ -124,8 +127,10 @@ npm run build:bin   # bun --compile → runtime/sentinel-{windows-x64.exe,linux-
 Don't commit the raw binaries; `.gitignore` blocks them. Instead, run the GitHub workflow with **Commit the built binaries** ticked. It gzips them, smoke-tests the `.exe` on Windows, and commits.
 
 ## Limits (say these to leadership plainly)
-- It provides visibility and deterrence, not prevention. Alert-only mode is deliberate.
-- **Claude Chat (web and desktop) is not covered on the Team plan.** Only the Enterprise plan's server-side *Inference hooks* reach Chat.
-- Images and screenshots aren't text-scanned.
-- A local administrator could tamper with the plugin.
-- Address detection uses heuristics. Expect some misses and some false positives, and tune during the pilot.
+- **Claude Chat (web, desktop, mobile) is not covered.** Hooks don't exist there. Cowork is unconfirmed.
+- **Requires Claude Code 2.1.348 or later.** Older versions don't tell hooks about attached images.
+- **Not impossible to bypass.** A local administrator can remove the plugin, and anyone can use a personal device or account. A script written to scramble data on purpose (for example, hiding the file name *and* shifting every digit) can get past a content check.
+- **Images:** blurry, handwritten or non-English text can be missed.
+- **Names alone are not detected**, and neither are PAN, Aadhaar or bank details.
+- `!` commands typed by the user have no hook. Their output is caught at the next message, which closes that chat.
+- A donor list published on an ordinary public website counts as web research. It raises an alert if it holds 20 or more contacts.

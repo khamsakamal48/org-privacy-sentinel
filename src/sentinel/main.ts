@@ -1,12 +1,14 @@
 /**
- * Org Privacy Sentinel: single hook entry point for UserPromptSubmit and
- * PostToolUse. Compiled to a standalone binary (bun build --compile) so no
+ * Org Privacy Sentinel: single hook entry point for every hook event. Compiled to a standalone binary (bun build --compile) so no
  * Node.js or Python is needed on employee machines.
  *
  * Behaviour (default org policy):
- *   - never blocks: shows the user a notice and nudges Claude not to repeat values
- *   - sends a masked incident report to the org's n8n webhook
- *   - fails open: any internal error exits 0 with no output
+ *   - emails and phone numbers supplied by the user are BLOCKED before Claude
+ *     sees them (guard.ts); ones Claude finds by public web research are allowed
+ *   - street addresses, cards and secrets: notice only, work continues
+ *   - every incident sends a masked report to the org's n8n webhook; the
+ *     decision is made locally, so n8n being down never changes it
+ *   - fails closed: an internal error blocks (see cli.ts)
  */
 
 import * as fs from 'fs';
@@ -18,18 +20,13 @@ import { collectText, resolveToolGuardConfig } from '../hook/tool-guard.js';
 import { Finding, ScanResult } from '../types/findings.js';
 import { scanAddresses } from './address.js';
 import { extractFilePaths, fileKey, readDataFile } from './files.js';
+import { contactFindings } from './contacts.js';
+import { Block, Guard, HookPayload, withhold } from './guard.js';
+import { findPaths } from './paths.js';
+import { WEB_TOOLS, AUTHORING_TOOLS } from './provenance.js';
+import { makeSafeCopy } from './safecopy.js';
 import { OrgPolicy, loadOrgPolicy, toScannerConfig } from './policy.js';
 import { Report, ReportContext, buildReport, sendReport, shouldNotify, lastSendDetail } from './report.js';
-
-interface HookPayload {
-  hook_event_name?: string;
-  session_id?: string;
-  cwd?: string;
-  prompt?: string;
-  tool_name?: string;
-  tool_input?: Record<string, unknown>;
-  tool_response?: unknown;
-}
 
 const DEBUG = process.env.PRIVACY_GUARD_DEBUG === '1' || process.env.SENTINEL_DEBUG === '1';
 
@@ -235,6 +232,8 @@ const CLAUDE_CONTEXT =
 
 // --- core -------------------------------------------------------------------
 
+const CONTACT_RULES = new Set(['email-address', 'pii-phone', 'pii-phone-in']);
+
 export interface Analysis {
   findings: Finding[];
   dataset: ReportContext['dataset'];
@@ -244,6 +243,8 @@ export interface Analysis {
 export function analyse(text: string, policy: OrgPolicy, scanner: ReturnType<typeof buildScanner>, maxChars: number): Analysis {
   const upstream = scanner.scan(text);
   let findings = upstream.findings;
+  // Contacts have already been handled, and allowed ones must not raise alerts.
+  if (policy.block.enabled) findings = findings.filter((f) => !CONTACT_RULES.has(f.ruleId));
   if (!policy.notify.includeSecrets) findings = findings.filter((f) => f.category === 'pii' || f.category === 'financial');
   let dataset: Analysis['dataset'] = null;
   if (policy.streetAddress) {
@@ -266,15 +267,137 @@ async function deliver(report: Report, policy: OrgPolicy): Promise<boolean> {
   return true; // queued counts as "will be notified"
 }
 
+// --- blocking ---------------------------------------------------------------
+
+const POLICY_LINE = "Your organisation's data-protection policy does not allow sharing email addresses or phone numbers with Claude.";
+
+export function blockMessage(b: Block): string {
+  const parts = [`🛡️ Privacy Sentinel stopped ${b.what}.`];
+  if (b.unscannable) parts.push(`It could not be checked for personal data: ${b.unscannable}.`);
+  else {
+    const n = (k: string) => b.contacts.filter((c) => c.kind === k).length;
+    const counts = [n('email') && `${n('email')} email address(es)`, n('phone') && `${n('phone')} phone number(s)`].filter(Boolean).join(' and ');
+    parts.push(`It contains ${counts}. ${POLICY_LINE}`);
+  }
+  if (b.needsNewChat) parts.push('This chat cannot continue, because the data is part of it. Start a new chat (type /clear).');
+  else if (b.filePath && !b.unscannable) parts.push(`To work with this data, the user can type this in the chat: safe copy "${b.filePath}". That makes a version with codes in place of the contact details.`);
+  return parts.join(' ');
+}
+
+const FOR_CLAUDE =
+  ' Do not try to get this data another way (other commands, scripts, copies, conversions or partial reads). Tell the user it was stopped, and suggest a safe copy.';
+
+async function reportBlock(b: Block, input: HookPayload, cwd: string, version: string, policy: OrgPolicy): Promise<void> {
+  const findings = contactFindings(b.contacts);
+  let dataset: ReportContext['dataset'] = null;
+  if (b.text && policy.streetAddress) {
+    const addr = scanAddresses(b.text, 200_000);
+    findings.push(...addr.findings);
+    dataset = addr.dataset;
+  }
+  // Claude may retry the same file several times: one alert per file and session.
+  if (b.filePath && fileAlreadyReported(input.session_id, `block|${fileKey(b.filePath)}`)) return;
+  if (findings.length === 0) {
+    findings.push({ ruleId: 'unscannable', title: 'Blocked: could not be checked', severity: 'low', category: 'internal-data', match: '', startIndex: 0, endIndex: 0, redactedValue: '' });
+  }
+  const report = buildReport(
+    findings,
+    { source: b.source, hookEvent: input.hook_event_name ?? '', toolName: input.tool_name, filePath: b.filePath, sessionId: input.session_id, cwd, dataset, pluginVersion: version },
+    policy
+  );
+  report.action = 'blocked';
+  report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
+  const notified = await deliver(report, policy);
+  debugLog(`${input.hook_event_name} BLOCKED ${b.contacts.length} contact(s), severity=${report.severity}, notified=${notified}`);
+}
+
+/** "safe copy <file>" is handled here and never reaches Claude. */
+async function safeCopyCommand(text: string, cwd: string): Promise<string | null> {
+  const m = /^\s*(?:\/(?:org-privacy-sentinel:)?safe-copy|safe[ -]copy)\s+(\S[^\r\n]*?)\s*$/i.exec(text);
+  if (!m) return null;
+  const files = findPaths(m[1], cwd);
+  if (files.length !== 1) return files.length ? 'Name one file at a time: safe copy "C:\\path\\file.xlsx"' : `Safe copy: no file found at ${m[1].slice(0, 200)}`;
+  try {
+    const r = await makeSafeCopy(files[0].path);
+    return (
+      `✅ Safe copy made: ${r.outputs.join(', ')}. ${r.replaced} email address(es) and phone number(s) were replaced with codes. ` +
+      'Names, postal addresses and other details are still in it, so check them before sharing.' +
+      (r.key ? ` The list matching codes to real values is in ${path.basename(r.key)}: keep it private.` : '') +
+      ' You can now ask Claude to use the safe copy.'
+    );
+  } catch (e) {
+    return `Safe copy could not be made: ${(e as Error).message}.`;
+  }
+}
+
+async function enforce(input: HookPayload, cwd: string, version: string, policy: OrgPolicy): Promise<string | null> {
+  const guard = new Guard(policy, input, cwd);
+  const event = input.hook_event_name;
+  const blockPrompt = (reason: string): string =>
+    JSON.stringify({ decision: 'block', reason, hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true } });
+
+  if (event === 'UserPromptSubmit') {
+    const copied = await safeCopyCommand(input.prompt ?? '', cwd);
+    if (copied) return blockPrompt(copied);
+    const b = await guard.prompt();
+    if (!b) return null;
+    await reportBlock(b, input, cwd, version, policy);
+    return blockPrompt(blockMessage(b));
+  }
+  if (event === 'PreToolUse' || event === 'PreSkillShellCommand') {
+    const b = await guard.beforeTool();
+    if (!b) return null;
+    await reportBlock(b, input, cwd, version, policy);
+    return JSON.stringify({
+      systemMessage: blockMessage(b),
+      hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: blockMessage(b) + FOR_CLAUDE },
+    });
+  }
+  if (event === 'PostToolUse') {
+    const { block: b, web } = await guard.result(input.tool_name ?? '', input.tool_response);
+    if (web.length >= policy.block.webBulkAlert) {
+      // Allowed, but a long list of contacts on one page may be a donor sheet put online.
+      const ti = input.tool_input ?? {};
+      const report = buildReport(
+        contactFindings(web),
+        { source: 'tool_output', hookEvent: event, toolName: input.tool_name, filePath: typeof ti.url === 'string' ? ti.url.split(/[?#]/)[0].slice(0, 300) : undefined, sessionId: input.session_id, cwd, dataset: null, pluginVersion: version },
+        policy
+      );
+      report.action = 'allowed-web-research';
+      await deliver(report, policy);
+    }
+    if (!b) return null;
+    await reportBlock(b, input, cwd, version, policy);
+    return JSON.stringify({
+      systemMessage: blockMessage(b),
+      hookSpecificOutput: { hookEventName: event, updatedToolOutput: withhold(input.tool_response, `[Withheld] ${blockMessage(b)}${FOR_CLAUDE}`) },
+    });
+  }
+  if (event === 'PostToolBatch') {
+    const b = await guard.batch();
+    if (!b) return null;
+    await reportBlock(b, { ...input, tool_name: 'a command or tool' }, cwd, version, policy);
+    return JSON.stringify({ continue: false, stopReason: blockMessage(b), decision: 'block', reason: blockMessage(b) });
+  }
+  return null;
+}
+
 export async function run(raw: string): Promise<string | null> {
   const input = JSON.parse(raw) as HookPayload;
   const event = input.hook_event_name ?? '';
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
   const root = resolvePluginRoot();
   const policy = loadOrgPolicy(root);
+  const pluginVersion = readPluginVersion(path.join(root, 'package.json'));
+  if (policy.block.enabled) {
+    const blocked = await enforce(input, cwd, pluginVersion, policy);
+    if (blocked) return blocked;
+    if (event !== 'UserPromptSubmit' && event !== 'PostToolUse') return null;
+    if (event === 'PostToolUse' && (WEB_TOOLS.has(input.tool_name ?? '') || AUTHORING_TOOLS.has(input.tool_name ?? ''))) return null;
+  }
   const { config } = toScannerConfig(policy, cwd);
   const guard = resolveToolGuardConfig(config.toolGuard);
-  const version = readPluginVersion(path.join(root, 'package.json'));
+  const version = pluginVersion;
   const scanner = buildScanner({
     config,
     configPath: null,

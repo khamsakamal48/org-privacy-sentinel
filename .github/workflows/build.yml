@@ -43,6 +43,8 @@ jobs:
       - name: Remove previously committed binaries so only fresh builds are packaged
         run: rm -f runtime/sentinel-*.gz*
       - run: npm run build:bin
+      - name: Bypass scenarios against the compiled Linux binary
+        run: node tests/scenarios.mjs runtime/sentinel-linux-x64
       - name: Gzip binaries (GitHub rejects files over 100 MB)
         run: |
           for f in runtime/sentinel-*; do
@@ -76,19 +78,27 @@ jobs:
         with:
           name: sentinel-binaries
           path: runtime
+      - name: Bypass scenarios against the compiled Windows binary
+        run: |
+          gzip -dc runtime/sentinel-windows-x64.exe.gz > "$RUNNER_TEMP/sentinel.exe"
+          node tests/scenarios.mjs "$RUNNER_TEMP/sentinel.exe"
       - name: Run the hook exactly as Claude Code would (sh launcher -> .exe)
         run: |
           echo "First run (unpacks the .exe.gz into the cache):"
           start=$(date +%s%N)
-          sh runtime/sentinel < tests/fixtures/smoke-prompt.json | grep -q "Privacy Sentinel" || { echo "::error::first run produced no warning"; exit 1; }
+          sh runtime/sentinel < tests/fixtures/smoke-prompt.json | grep -q "Privacy Sentinel" || { echo "::error::first run produced no message"; exit 1; }
           echo "first_run_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
           start=$(date +%s%N)
           out=$(sh runtime/sentinel < tests/fixtures/smoke-prompt.json)
           end=$(date +%s%N)
           echo "$out"
           echo "elapsed_ms=$(( (end - start) / 1000000 ))"
-          echo "$out" | grep -q "Privacy Sentinel" || { echo "::error::no warning produced"; exit 1; }
-          echo "$out" | grep -q '"decision"' && { echo "::error::hook must never block"; exit 1; } || true
+          echo "$out" | grep -q "Privacy Sentinel" || { echo "::error::no message produced"; exit 1; }
+          echo "$out" | grep -q '"decision":"block"' || { echo "::error::a prompt with contacts must be blocked"; exit 1; }
+          echo "An unbuilt or broken install must block, not allow:"
+          rm -f runtime/sentinel-*.gz; rm -rf "$HOME/.cache/org-privacy-sentinel"
+          code=0; echo '{}' | sh runtime/sentinel || code=$?
+          [ "$code" -eq 2 ] || { echo "::error::expected exit 2, got $code"; exit 1; }
 
   commit-binaries:
     if: github.event_name == 'workflow_dispatch' && inputs.commit_binaries

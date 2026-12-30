@@ -1,6 +1,10 @@
 {
   "orgName": "",
   "mode": "warn",
+  "block": {
+    "enabled": true,
+    "webBulkAlert": 20
+  },
   "piiProfile": {
     "creditCard": true,
     "phone": true,

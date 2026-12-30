@@ -101,7 +101,9 @@ describe('street address detector', () => {
 });
 
 describe('org policy', () => {
-  test('defaults are warn-only, no pre-tool prompts, notify on', () => {
+  test('defaults block contacts, warn on the rest, notify on', () => {
+    expect(DEFAULT_POLICY.block).toEqual({ enabled: true, webBulkAlert: 20 });
+    expect(mergePolicy(DEFAULT_POLICY, { block: { enabled: 'no', webBulkAlert: -1 } }).block).toEqual(DEFAULT_POLICY.block);
     expect(DEFAULT_POLICY.mode).toBe('warn');
     expect(DEFAULT_POLICY.toolGuard.preToolUse).toBe('off');
     expect(DEFAULT_POLICY.notify.enabled).toBe(true);
@@ -267,13 +269,19 @@ describe('hook entry (end to end, no network)', () => {
   });
   afterAll(() => fs.rmSync(cache, { recursive: true, force: true }));
 
-  test('prompt with PII: warns, never blocks', async () => {
+  test('prompt with contacts: blocked, and the values are not repeated', async () => {
     const out = await run(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: root, prompt: 'call me on 98765 43210 or mail rahul@acme.in' }));
-    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out as string);
+    expect(parsed.decision).toBe('block');
+    expect(parsed.hookSpecificOutput.suppressOriginalPrompt).toBe(true);
+    expect(out).not.toMatch(/43210|rahul@/);
+  });
+
+  test('street address alone: notice only, never blocks', async () => {
+    const out = await run(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: root, prompt: 'send it to Flat 4B, Sunshine Apts, MG Road, Bengaluru 560001' }));
     const parsed = JSON.parse(out as string);
     expect(parsed.decision).toBeUndefined();
-    expect(parsed.systemMessage).toMatch(/Privacy Sentinel/);
-    expect(parsed.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
+    expect(parsed.systemMessage).toMatch(/not blocked/);
   });
 
   test('clean prompt: silent', async () => {
@@ -291,31 +299,37 @@ describe('hook entry (end to end, no network)', () => {
     expect(parsed.systemMessage).toMatch(/"address" column/);
   });
 
-  test('command that opens a data file: the file itself is scanned, once per session', async () => {
+  test('command that opens a contact file: denied before it runs, every time', async () => {
     const fixture = path.join(root, 'tests', 'fixtures', 'fake-customers.csv');
     const payload = {
-      hook_event_name: 'PostToolUse',
+      hook_event_name: 'PreToolUse',
       session_id: 'file-session',
       cwd: root,
       tool_name: 'PowerShell',
       tool_input: { command: `$p="${fixture}"\n$r=Import-Csv $p; $r | Measure-Object` },
-      tool_response: { stdout: 'n=25 sum=587224 median=28136' },
     };
-    const first = await run(JSON.stringify(payload));
-    expect(first).not.toBeNull();
-    const msg = JSON.parse(first as string).systemMessage as string;
-    expect(msg).toMatch(/fake-customers\.csv, which was given to Claude via PowerShell/);
-    expect(msg).toMatch(/25 × Email Address/);
-    expect(msg).toMatch(/"address_line1" column/);
-    // Same file again in the same session: no repeat alert.
-    expect(await run(JSON.stringify(payload))).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      const parsed = JSON.parse((await run(JSON.stringify(payload))) as string);
+      expect(parsed.hookSpecificOutput.permissionDecision).toBe('deny');
+      expect(parsed.systemMessage).toMatch(/fake-customers\.csv/);
+    }
   });
 
-  test('prompt that references a data file by relative path: file is scanned', async () => {
+  test('prompt that names a contact file by relative path: blocked', async () => {
     const out = await run(
       JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'prompt-file', cwd: root, prompt: 'analyse tests/fixtures/fake-customers.csv please' })
     );
-    expect(JSON.parse(out as string).systemMessage).toMatch(/fake-customers\.csv, which was given to Claude/);
+    expect(JSON.parse(out as string).decision).toBe('block');
+  });
+
+  test('withheld output keeps the shape of the original', async () => {
+    const out = await run(
+      JSON.stringify({ hook_event_name: 'PostToolUse', cwd: root, tool_name: 'Bash', tool_input: {}, tool_response: { stdout: 'x rahul@acme.in', stderr: 'e', interrupted: false } })
+    );
+    const u = JSON.parse(out as string).hookSpecificOutput.updatedToolOutput;
+    expect(Object.keys(u)).toEqual(['stdout', 'stderr', 'interrupted']);
+    expect(u.stdout).toMatch(/^\[Withheld\]/);
+    expect(u.interrupted).toBe(false);
   });
 });
 

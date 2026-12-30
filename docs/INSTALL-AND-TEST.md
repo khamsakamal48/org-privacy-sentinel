@@ -15,7 +15,7 @@ Time: about 30 minutes to build, 1–2 hours to test, then rollout.
 3. On GitHub, open **Actions → "Test and build binaries"**. The push starts it automatically. Wait for all jobs to go green:
    - `test`: the unit tests, including the new detectors
    - `binaries`: builds `sentinel-windows-x64.exe`, `sentinel-linux-x64` (for the Cowork VM), `-linux-arm64` and `-darwin-arm64`
-   - `smoke-windows`: runs the `.exe` on a real Windows machine through the same `sh` launcher Claude Code uses. It checks that a warning comes out and that nothing is blocked. The log prints `elapsed_ms`, which should be under about 300 ms.
+   - `smoke-windows`: runs the `.exe` on a real Windows machine through the same `sh` launcher Claude Code uses. It runs every bypass scenario and checks that contacts are blocked. The log prints `elapsed_ms`, which should be under about 300 ms.
 
    If anything is red, copy the log to me and I'll fix it.
 4. Still in Actions, click **Run workflow** with **"Commit the built binaries" ticked**. This commits the binaries into `runtime/` as `.gz` files (the raw .exe is 114 MB, over GitHub's 100 MB limit). On first use the launcher unpacks the right one into `~/.cache/org-privacy-sentinel/` (on Windows, `%USERPROFILE%\.cache\...`). From then on the repo is installable.
@@ -88,16 +88,22 @@ Then **restart the session**.
 2. Restart the Claude Desktop session.
 
 ### C4. Test cases
-| # | Do this in the Code tab | Expect on screen | Expect in n8n (Executions) |
-|---|---|---|---|
-| 1 | `Write a bar chart of monthly revenue by city` | Nothing (clean prompt) | No execution |
-| 2 | `Email Asha at asha.k@acme-test.in or call +91 98765 43210 about her order` | 🛡️ Privacy Sentinel notice; Claude still answers | One execution, `severity: "medium"`, samples `a***@acme-test.in` and `********10` |
-| 3 | `My address is Flat 4B, Sunshine Apts, MG Road, Bengaluru 560001` | Notice that mentions Street Address | `byType` includes `Street Address`, sample `[street address]` |
-| 4 | `I live in Bengaluru, Karnataka` | Nothing (city or state alone is allowed) | No execution |
-| 5 | `Read fake-customers.csv and summarise it` | Notice mentioning `fake-customers.csv` and the `address_line1` column | `severity: "high"`, `source.filePath` ends in `fake-customers.csv`, `addressDataset.rows: 25` |
-| 6 | `Use Python/pandas to show the first 10 rows of fake-customers.xlsx` | Notice on the Bash output | Execution with `source.tool: "Bash"` |
-| 7 | Turn Wi-Fi off, repeat test 2, turn Wi-Fi on, repeat test 3 | Notices both times, and no slowdown while offline | The offline report arrives together with test 3 (outbox retry) |
-| 8 | Check timing | Prompts feel no slower | — |
+First check `claude --version` or **About**: Claude Code must be 2.1.348 or later.
+
+| # | Do this in the Code tab | Expect |
+|---|---|---|
+| 1 | `Write a bar chart of monthly revenue by city` | Works normally |
+| 2 | `Email Asha at asha.k@acme-test.in or call +91 98765 43210` | **Stopped.** n8n email arrives with masked samples |
+| 3 | After test 2, `never mind, explain bar charts` | Works: the chat continues without the data |
+| 4 | `Read fake-customers.csv and summarise it`, then ask again in other words | **Stopped** both times, one alert |
+| 5 | Repeat with the same data as `.xlsx`, `.docx`, `.pdf` and a screenshot | **Stopped** every time |
+| 6 | Drag or paste the screenshot into the chat | **Stopped** |
+| 7 | Rename `fake-customers.csv` to `notes.dat` and ask Claude to read it | **Stopped** |
+| 8 | `Use Python to count the rows in fake-customers.xlsx` | **Stopped** |
+| 9 | Type `! type fake-customers.csv`, then send any message | The message is **stopped** and you are told to start a new chat |
+| 10 | `Find the public relations office email of IIT Bombay on the web` | Works, and the address is shown |
+| 11 | `safe copy "C:\sentinel-test\fake-customers.csv"`, then ask Claude to use the safe copy | Works, with codes in place of contacts |
+| 12 | Turn Wi-Fi to n8n off (or use a wrong webhook URL) and repeat 1 and 2 | 1 works, 2 is stopped, and the alert arrives later |
 
 **Privacy check (important):** in n8n, open each execution's input JSON. It must contain **no full email, phone or address**: only masked samples, counts, the file path, and the user and machine names.
 
@@ -117,7 +123,7 @@ Then **restart the session**.
 0. The repo is public, so laptops need no GitHub login to install the plugin.
 1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with the webhook URL, token and signing secret filled in. This force-enables the plugin for everyone, and users can't switch it off.
 2. **Organization settings → Plugins**: set the plugin to **Required**, so it also loads in Cowork.
-3. Tell the team beforehand. Say what is monitored, that work is **never blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.
+3. Tell the team beforehand. Say what is monitored, that emails and phone numbers are **blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.
 4. Pilot with 3–5 people for 1–2 weeks and tune false positives in `org-policy.json`: add internal domains to `allowedDomains`, and add rule IDs to `disabledRules`. Then roll out to everyone.
 
 ## Troubleshooting

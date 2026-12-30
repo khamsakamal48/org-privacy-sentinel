@@ -1,6 +1,6 @@
 {
   "name": "org-privacy-sentinel",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "type": "module",
   "description": "Org-wide privacy guardrail for Claude Code (fork of datumbrain/claude-code-privacy-guard) with n8n reporting, Indian phone and street-address detection",
   "files": [
@@ -13,11 +13,12 @@
     "dev": "tsc --watch",
     "test": "jest",
     "lint": "eslint src --ext .ts",
-    "build:bin:windows": "bun build src/sentinel/cli.ts --compile --minify --target=bun-windows-x64 --outfile runtime/sentinel-windows-x64.exe",
-    "build:bin:linux": "bun build src/sentinel/cli.ts --compile --minify --target=bun-linux-x64 --outfile runtime/sentinel-linux-x64",
-    "build:bin:linux-arm": "bun build src/sentinel/cli.ts --compile --minify --target=bun-linux-arm64 --outfile runtime/sentinel-linux-arm64",
-    "build:bin:mac": "bun build src/sentinel/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile runtime/sentinel-darwin-arm64",
-    "build:bin": "npm run build:bin:windows && npm run build:bin:linux && npm run build:bin:linux-arm && npm run build:bin:mac"
+    "build:bin:windows": "bun build native/cli.ts --compile --minify --target=bun-windows-x64 --outfile runtime/sentinel-windows-x64.exe",
+    "build:bin:linux": "bun build native/cli.ts --compile --minify --target=bun-linux-x64 --outfile runtime/sentinel-linux-x64",
+    "build:bin:linux-arm": "bun build native/cli.ts --compile --minify --target=bun-linux-arm64 --outfile runtime/sentinel-linux-arm64",
+    "build:bin:mac": "bun build native/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile runtime/sentinel-darwin-arm64",
+    "build:bin": "npm run build:bin:windows && npm run build:bin:linux && npm run build:bin:linux-arm && npm run build:bin:mac",
+    "test:scenarios": "node tests/scenarios.mjs"
   },
   "keywords": [
     "claude",
@@ -30,8 +31,11 @@
   "author": "AI Initiatives Team (fork of Datum Brain's claude-code-privacy-guard)",
   "license": "MIT",
   "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "js-yaml": "^4.1.0",
-    "safe-regex2": "^5.1.1"
+    "safe-regex2": "^5.1.1",
+    "tesseract.js-core": "6.1.2",
+    "unpdf": "1.4.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",

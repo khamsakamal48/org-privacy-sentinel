@@ -37,7 +37,15 @@ export interface NotifyPolicy {
   includeSecrets: boolean;
 }
 
+export interface BlockPolicy {
+  /** Stop emails and phone numbers supplied by a user before Claude sees them. */
+  enabled: boolean;
+  /** Distinct contacts in one web result that trigger an alert (the result is still allowed). */
+  webBulkAlert: number;
+}
+
 export interface OrgPolicy {
+  block: BlockPolicy;
   mode: PromptGuardMode;
   piiProfile: PiiProfile;
   streetAddress: boolean;
@@ -55,6 +63,7 @@ export interface OrgPolicy {
 }
 
 export const DEFAULT_POLICY: OrgPolicy = {
+  block: { enabled: true, webBulkAlert: 20 },
   mode: 'warn',
   piiProfile: { creditCard: true, phone: true, indianPhone: true },
   streetAddress: true,
@@ -92,6 +101,12 @@ export function mergePolicy(base: OrgPolicy, raw: unknown): OrgPolicy {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
   if (MODES.includes(r.mode as PromptGuardMode)) out.mode = r.mode as PromptGuardMode;
+  if (r.block && typeof r.block === 'object') {
+    const b = r.block as Record<string, unknown>;
+    if (typeof b.enabled === 'boolean') out.block.enabled = b.enabled;
+    const n = posInt(b.webBulkAlert);
+    if (n) out.block.webBulkAlert = n;
+  }
   if (r.piiProfile && typeof r.piiProfile === 'object') {
     const p = r.piiProfile as Record<string, unknown>;
     for (const k of ['creditCard', 'ssn', 'phone', 'indianPhone'] as const) {

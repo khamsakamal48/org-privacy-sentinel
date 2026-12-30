@@ -47,6 +47,8 @@ export interface Report {
   sessionTotals?: { events: number; total: number; byType: Record<string, number> } | null;
   /** For file_access reports: the file was larger than the scan cap, so counts are a lower bound. */
   fileScan?: { truncated: boolean };
+  /** What the plugin did. Absent on notice-only reports. */
+  action?: 'blocked' | 'allowed-web-research';
   pluginVersion: string;
 }
 
