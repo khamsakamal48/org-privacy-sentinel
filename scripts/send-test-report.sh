@@ -2,7 +2,8 @@
 # Send signed FAKE Privacy Sentinel reports to the n8n intake webhook and check
 # the handshake: a valid report must be accepted, and tampered ones rejected.
 #
-# Usage:  scripts/send-test-report.sh [secrets-file]
+# Usage:  [SAMPLE=blocked] scripts/send-test-report.sh [secrets-file]
+#   SAMPLE=blocked sends a high-severity BLOCKED file instead of a notice.
 #   secrets-file defaults to ~/.config/org-privacy-sentinel/secrets.env and must
 #   define SENTINEL_WEBHOOK_TOKEN and SENTINEL_SIGNING_SECRET.
 #   SENTINEL_WEBHOOK_URL may be set in the file or the environment.
@@ -24,6 +25,10 @@ eid="test-$(openssl rand -hex 6)"
 
 # Compact JSON, same shape the plugin sends (JSON.stringify of the report).
 body='{"schema":"org-privacy-sentinel/v1","eventId":"'"$eid"'","timestamp":"'"$iso"'","org":"IITB ACR (TEST)","severity":"medium","user":{"email":"test.user@iitbacr.com","osUser":"testuser","hostname":"TEST-LAPTOP","platform":"win32"},"session":{"id":"test-session","cwd":"C:/work/demo","projectName":"demo"},"source":{"type":"prompt","hookEvent":"UserPromptSubmit","tool":null,"filePath":null},"summary":{"total":3,"byType":{"Email address":1,"Indian mobile number":1,"Street address":1},"categories":{"pii":3}},"samples":[{"type":"Email address","masked":"r***@acme-test.in"},{"type":"Indian mobile number","masked":"********10"},{"type":"Street address","masked":"[street address]"}],"addressDataset":null,"pluginVersion":"0.1.0-test"}'
+
+if [ "${SAMPLE:-}" = "blocked" ]; then
+  body='{"schema":"org-privacy-sentinel/v1","eventId":"'"$eid"'","timestamp":"'"$iso"'","org":"IITB ACR (TEST)","severity":"high","action":"blocked","user":{"email":"test.user@iitbacr.com","osUser":"testuser","hostname":"TEST-LAPTOP","platform":"win32"},"session":{"id":"test-session","cwd":"C:/work/demo","projectName":"demo"},"source":{"type":"file_access","hookEvent":"PreToolUse","tool":"Read","filePath":"C:/work/demo/fake-donors-TEST.xlsx"},"summary":{"total":84,"byType":{"Email address":42,"Indian mobile number":42},"categories":{"pii":84}},"samples":[{"type":"Email address","masked":"r***@acme-test.in"},{"type":"Email address","masked":"p***@example.com"},{"type":"Indian mobile number","masked":"********10"}],"addressDataset":null,"pluginVersion":"0.2.0-test"}'
+fi
 
 sign() { # $1=timestamp $2=body
   printf '%s.%s' "$1" "$2" | openssl dgst -sha256 -hmac "$SENTINEL_SIGNING_SECRET" -r | cut -d' ' -f1
