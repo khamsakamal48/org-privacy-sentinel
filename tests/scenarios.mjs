@@ -1,7 +1,7 @@
 /**
  * Bypass scenarios, run against the real compiled binary.
  *
- *   node tests/scenarios.mjs path/to/sentinel-binary
+ *   node tests/scenarios.mjs path/to/sentinel-binary [results.json]
  *
  * Every contact detail here is invented. No network: the webhook is unset.
  */
@@ -212,6 +212,7 @@ function runHook(payload, raw) {
 }
 
 const failures = [];
+const results = [];
 const times = [];
 let next = 0;
 async function worker() {
@@ -220,17 +221,19 @@ async function worker() {
     const r = await runHook(c.payload);
     times.push([r.ms, c.name]);
     const got = r.blocked ? B : A;
+    const failedBefore = failures.length;
     // Exit 2 means the checker itself failed: safe, but never what these cases expect.
     if (got !== c.expect || r.code !== 0) failures.push(`${c.name}: expected ${c.expect}, got ${got} (exit ${r.code}) ${(r.out + r.err).slice(0, 220)}`);
     // Never echo the value back, in any message.
     else if (/asha\.k|9876501234|98765 01234/i.test(r.out + r.err)) failures.push(`${c.name}: the message repeats the value`);
+    results.push({ name: c.name, expect: c.expect, got, pass: failures.length === failedBefore, ms: r.ms });
   }
 }
 await Promise.all(Array.from({ length: Math.min(4, os.cpus().length) }, worker));
 
 // --- sequences within one session ---
 let extra = 0;
-const check = (name, ok) => { extra++; if (!ok) failures.push(name); };
+const check = (name, ok) => { extra++; results.push({ name: name.replace(/ \{.*/s, ''), expect: null, got: null, pass: !!ok }); if (!ok) failures.push(name); };
 const S = { session_id: 'seq', cwd: dir };
 const P = (text) => runHook({ ...S, hook_event_name: 'UserPromptSubmit', prompt: text });
 check('sequence: clean first message allowed', !(await P('hello')).blocked);
@@ -275,5 +278,6 @@ const total = cases.length + extra;
 console.log(`${total - failures.length}/${total} scenarios passed`);
 console.log(`median ${times[times.length >> 1][0]} ms; slowest: ${times.slice(0, 3).map(([m, n]) => `${n} ${m} ms`).join(', ')}`);
 for (const f of failures) console.log('FAIL', f);
+if (process.argv[3]) fs.writeFileSync(process.argv[3], JSON.stringify(results, null, 1));
 fs.rmSync(tmp, { recursive: true, force: true });
 process.exit(failures.length ? 1 : 0);
