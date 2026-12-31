@@ -20,6 +20,8 @@ export const samples = {
   'allowed-web': base({ action: 'allowed-web-research', severity: 'high', source: { type: 'tool_output', tool: 'WebFetch', filePath: 'https://www.example.org/contact/departments' }, summary: { total: 24, byType: { 'Email Address': 24 } } }),
   'notice-old-plugin': base({ action: undefined, pluginVersion: '0.1.6', severity: 'low', timestamp: '2026-12-30T08:00:00Z' }),
   hostile: base({ user: { email: '<script>alert(1)</script>', osUser: '"><img src=x onerror=1>', hostname: '</td></table>' }, source: { ...file, filePath: 'C:\\x\\<b>evil</b>.csv' }, session: { projectName: "a'b&c" } }),
+  'name-from-path': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'PC-1' }, source: { ...file, filePath: 'C:\\Users\\asha.k\\Desktop\\list.csv' } }),
+  unnamed: base({ user: { email: 'team@example.com', osUser: '', hostname: 'PC-1' }, source: { ...file, filePath: 'D:\\list.csv' } }),
   empty: {},
 };
 
@@ -37,6 +39,10 @@ for (const [name, body] of Object.entries(samples)) {
   if (process.argv[2]) fs.writeFileSync(path.join(process.argv[2], `${name}.html`), html);
   console.log(`${name}: ${subject}`);
 }
+const expectName = (name, person) => { if (!render(samples[name]).subject.includes(`, ${person} (`)) problems.push(`${name}: expected ${person} in the subject`); };
+expectName('blocked-file-high', 'testuser');
+expectName('name-from-path', 'asha.k');
+expectName('unnamed', 'Unnamed');
 const broken = render(null);
 if (!/could not be built|alert/i.test(broken.html)) problems.push('null report: no email');
 console.log(problems.length ? 'FAIL\n' + problems.join('\n') : 'all email checks passed');

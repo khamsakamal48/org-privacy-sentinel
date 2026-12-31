@@ -54,7 +54,13 @@ function build() {
     : r.action === 'allowed-web-research' ? `Public web page (${src.tool ?? 'web'})`
     : src.tool ? `Result of ${src.tool}` : 'Already present in the conversation';
   const user = r.user ?? {};
-  const who = user.email || user.osUser || 'Unknown user';
+  // The Claude account is shared by a team, so the Windows username names the person.
+  // If it is missing, take it from a C:\\Users\\<name> path; otherwise say "Unnamed".
+  const named = (v) => (/^(unknown|public|default|all users)?$/i.test(String(v ?? '').trim()) ? '' : String(v).trim());
+  const fromPath = [src.filePath, r.session?.cwd].map((p) => named(String(p ?? '').match(/^[a-z]:[\\/]+users[\\/]+([^\\/]+)/i)?.[1])).find(Boolean);
+  const person = named(user.osUser) || fromPath || 'Unnamed';
+  const account = user.email || 'Unknown account';
+  const who = `${person} (${account})`;
   const file = src.filePath ? String(src.filePath) : '';
   const isUrl = /^https?:/i.test(file);
   const fileName = isUrl ? file : file.split(/[\\/]/).pop();
@@ -97,11 +103,12 @@ function build() {
       `<div style="${FONT}padding-top:14px;font-size:23px;line-height:30px;font-weight:bold;color:#FFFFFF;">${esc(A.title)}</div></td></tr>` +
     `<tr><td bgcolor="${C.soft}" style="${FONT}background-color:${C.soft};padding:14px 32px;font-size:14px;line-height:21px;color:#1D2433;"><b style="color:${C.main};">${A.tag}.</b> ${A.text}</td></tr>` +
     `<tr><td style="padding:14px 32px 0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">` +
-      row('User', esc(who), { strong: true }) +
+      row('Windows user', esc(person) + (!named(user.osUser) && fromPath ? ' (from the file path)' : ''), { strong: true }) +
+      row('Claude account', esc(account), { strong: true }) +
       row('Date and time', esc(when(r.timestamp)), { strong: true }) +
       row(isUrl ? 'Web page' : 'File', fileName ? esc(fileName) : '', { strong: true }) +
       row('How it was shared', esc(how)) +
-      row('Computer', esc([user.hostname, user.osUser && `signed in as ${user.osUser}`].filter(Boolean).join(', '))) +
+      row('Computer', esc(user.hostname)) +
       row('Project folder', esc(r.session?.projectName)) +
       row('Full location', !isUrl && file && file !== fileName ? esc(file) : '') +
     `</table></td></tr>` +
