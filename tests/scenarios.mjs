@@ -187,6 +187,19 @@ prompt(A, 'prose with at and dot', 'We met at the cafe. Look at donors in Pune d
 prompt(A, 'uuid and hash', '3f2504e0-4f89-11d3-9a0c-0305e82c3301 da39a3ee5e6b4b0d3255bfef95601890afd80709');
 prompt(A, 'IP and coordinates', '192.168.100.200 and 19.0760, 72.8777 and 28.613939,77.209021');
 prompt(A, 'slash command', '/compact');
+// --- amounts are not phones, and phones cannot hide as amounts ---
+w('gifts.csv', 'Gift ID,Name,Campaign Description,Amount in US Dollars Description,Gift Date\nG1,Asha Lane,Hostel Street Fund,641.0256410,12-3-2020\nG2,Ravi,"Lab, PO No 9876501234",6410.256410,13-3-2020\nG3,Meena,General,64102.56410,14-3-2020\n');
+prompt(A, 'dollar amounts with long decimals', 'converted to 641.0256410 and 6410.256410 dollars');
+prompt(A, 'purchase order number', 'PO No 9876501234 is approved');
+pre(A, 'gift file with amounts and a PO number', 'Read', { file_path: path.join(dir, 'gifts.csv') });
+prompt(B, 'label before a dotted phone', 'call Asha on 987.6501234');
+prompt(B, 'phone split 5.5', 'reach Asha at 98765.01234');
+prompt(B, 'pasted table: dotted phone in a phone column', 'name,mobile no\nAsha,987.6501234');
+prompt(B, 'pasted table: real phone in an amount column', 'name,amount\nAsha,9876501234');
+prompt(B, 'phone next to an amount', '641.0256410 then 9876501234');
+prompt(B, 'PO number and a separate phone', 'PO No 9812345670, mobile 9876501234');
+prompt(B, 'phone with two dots', '987.650.1234');
+prompt(B, '+91 and one dot', '+91 987.6501234');
 
 const env = { ...process.env, HOME: path.join(tmp, 'home'), USERPROFILE: path.join(tmp, 'home'), XDG_CACHE_HOME: path.join(tmp, 'cache'), LOCALAPPDATA: path.join(tmp, 'cache'), CLAUDE_PLUGIN_ROOT: root };
 for (const k of Object.keys(env)) if (k.startsWith('SENTINEL_') || k === 'CLAUDE_CONFIG_DIR') delete env[k];
@@ -264,13 +277,40 @@ for (const f of ['donors.csv', 'donors.xlsx', 'donors.docx', 'donors.pdf', 'dono
   check(`key file of ${f}: blocked`, (await P(`analyse "${made.find((n) => /PRIVATE-KEY/.test(n))}"`)).blocked);
 }
 
+{
+  const r = await runHook({ ...S, session_id: 'loc', hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: w('mixed.csv', `Name,Gift Amount,Mobile\nAsha,641.0256410,${PHONE}\n`) } });
+  check('gift file with one real phone: blocked', r.blocked);
+  // Over 30 MB: read in pieces. Contacts sit at the very end, the worst case.
+  const line = 'G1,General fund for hostel renovation,641.0256410,64102.56410,2020-03-12\n';
+  const body = 'Gift ID,Campaign,Amount,Amount USD,Date\n' + line.repeat(Math.ceil((33 * 1024 * 1024) / line.length));
+  const big = (id, n, s) => runHook({ ...S, session_id: id, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `python3 -c "open('${path.basename(w(n, s))}').read()"` } });
+  const [clean, dirty] = await Promise.all([big('big1', 'big-clean.csv', body), big('big2', 'big-contacts.csv', body + Array.from({ length: 30 }, (_, i) => `G2,"Flat ${i + 1}, Rose Apts, MG Road",98765${10000 + i * 7},,d${i}@donormail.in\n`).join(''))]);
+  check(`33 MB clean file: allowed ${clean.out.slice(0, 200)}`, !clean.blocked && clean.code === 0);
+  check('33 MB file with contacts at the end: blocked, with counts', dirty.blocked && /30 email address\(es\) and 30 phone/.test(dirty.out));
+  times.push([clean.ms, '33 MB clean file']);
+  await P('safe copy "mixed.csv"');
+  check('safe copy keeps amounts', /^Asha,641\.0256410,PHONE_0001$/m.test(fs.readFileSync(path.join(dir, 'mixed.safe.csv'), 'utf-8')));
+}
+
 // --- a broken checker must block; a broken n8n must not ---
 check('failure: garbage input blocks', (await runHook(null, 'not json')).code === 2);
 check('failure: empty input blocks', (await runHook(null, '')).code === 2);
 env.SENTINEL_WEBHOOK_URL = 'http://127.0.0.1:9/down';
-check('n8n down: clean chat continues', !(await P('hello again')).blocked);
-check('n8n down: donor data still blocked', (await P(`mail ${EMAIL}`)).blocked);
 const outbox = path.join(tmp, 'cache', 'claude-code-privacy-guard', 'sentinel-outbox.jsonl');
+check('n8n down: clean chat continues', !(await P('hello again')).blocked);
+await P('analyse mixed.csv');
+await P('analyse donors-locked.pdf');
+await P('analyse donors.xls');
+await P('analyse broken.pdf');
+await P('analyse big-contacts.csv');
+const queued = () => (fs.existsSync(outbox) ? fs.readFileSync(outbox, 'utf-8') : '');
+check('n8n down: donor data still blocked', (await P(`mail ${EMAIL}`)).blocked);
+check('password-protected file: no alert', !/donors-locked/.test(queued()));
+check('old .xls with contacts: medium alert that says what was found', queued().split('\n').some((l) => /donors\.xls"/.test(l) && /"severity":"medium"/.test(l) && /"(?:Email Address|Phone Number)":/.test(l)));
+check('damaged file: medium alert', queued().split('\n').some((l) => /broken\.pdf"/.test(l) && /"severity":"medium"/.test(l) && /could not be checked/.test(l)));
+check('33 MB file: addresses counted to the end', /"Street Address":30/.test(queued()));
+check('33 MB file: high-severity alert', queued().split('\n').some((l) => /big-contacts/.test(l) && /"severity":"high"/.test(l)));
+check('alert says where: column, row, shape', /"column":"C","columnName":"Mobile","cells":1,"rows":\[2\],"shape":"##########"/.test(fs.existsSync(outbox) ? fs.readFileSync(outbox, 'utf-8') : ''));
 check('n8n down: alert queued, masked', fs.existsSync(outbox) && !/asha\.k/.test(fs.readFileSync(outbox, 'utf-8')));
 
 times.sort((a, b) => b[0] - a[0]);

@@ -10,6 +10,7 @@ import { extractFile, xlsxSheets } from './extract.js';
 
 export interface SafeCopy { outputs: string[]; key: string | null; replaced: number }
 
+const MAX_COPY_BYTES = 100 * 1024 * 1024;
 const TABLE = new Set(['csv', 'tsv']);
 const KEEP_EXT = new Set(['csv', 'tsv', 'txt', 'md', 'json', 'jsonl', 'ndjson', 'xml', 'yaml', 'yml', 'html', 'htm', 'log', 'sql']);
 
@@ -24,7 +25,7 @@ function freeName(p: string): string {
 export async function makeSafeCopy(source: string): Promise<SafeCopy> {
   const ext = path.extname(source).slice(1).toLowerCase();
   const stem = path.join(path.dirname(source), path.basename(source, path.extname(source)));
-  const raw = fs.statSync(source).size <= 30 * 1024 * 1024 ? fs.readFileSync(source) : null;
+  const raw = fs.statSync(source).size <= MAX_COPY_BYTES ? fs.readFileSync(source) : null;
   let parts: string[] | null = null;
   let outExt = 'txt';
   if (raw && raw.subarray(0, 2).toString('latin1') === 'PK') {

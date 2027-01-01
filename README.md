@@ -7,7 +7,8 @@ An org-wide privacy guardrail for **Claude Code** (CLI and the Claude Desktop Co
 | Email addresses, phone numbers | Typed, pasted, attached, in a file, from a command, or from a connector (Gmail, Drive, CRM) | **Blocked** before Claude sees them, and reported |
 | Email addresses, phone numbers | Found by Claude with its own web search or page fetch | Allowed. A page with 20 or more also raises an alert |
 | Street addresses, card numbers, secrets | Anywhere | Notice and report only |
-| Files that can't be checked (password-protected, damaged, over 30 MB, old `.xls`/`.doc`) | Anywhere | **Blocked**, and reported |
+| Files that can't be fully checked (damaged, over 200 MB, old `.xls`/`.doc`, scans that take too long) | Anywhere | **Blocked**, and reported as medium or higher |
+| Password-protected files | Anywhere | **Blocked**, not reported (Claude can't read them either) |
 
 - **File types read:** text, CSV, JSON, HTML, Excel, Word, PowerPoint, OpenDocument, PDF (including scans), ZIP, GZIP, and PNG, JPEG, WebP, GIF and TIFF images. The type is detected from the content, so renaming a file changes nothing.
 - **Safe copy:** type `safe copy "C:\\path\\donors.xlsx"` in the chat. It is handled on the laptop and never reaches Claude. Emails and phones become codes (`EMAIL_0001`). **Names and postal addresses stay in.** The code list is saved next to it as `*.PRIVATE-KEY-do-not-share.csv`.

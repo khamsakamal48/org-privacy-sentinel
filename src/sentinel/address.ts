@@ -12,6 +12,7 @@
  */
 
 import { Finding } from '../types/findings.js';
+import { Table, readRows, readTable } from './table.js';
 
 // Keywords that almost only occur in addresses.
 const STRONG = new RegExp(
@@ -88,6 +89,8 @@ export interface AddressScan {
   findings: Finding[];
   /** Set when the text looks like a table with an address column. */
   dataset: { column: string; rows: number } | null;
+  /** Stopped early, for time. */
+  cut?: boolean;
 }
 
 export function lineLooksLikeAddress(line: string): boolean {
@@ -141,13 +144,38 @@ function stripLineNumber(line: string): string {
   return m ? ' '.repeat(m[0].length) + line.slice(m[0].length) : line;
 }
 
-export function scanAddresses(text: string, maxChars = 200_000): AddressScan {
+// With one of these columns the parts of an address may be spread over a row.
+const ADDRESS_PARTS = new Set(['pin', 'pincode', 'pin_code', 'zip', 'zipcode', 'zip_code', 'postal_code', 'postcode', 'house_no', 'flat_no', 'door_no', 'area', 'locality', 'landmark']);
+
+/**
+ * How to judge one row. In a table with ordinary column names and no address
+ * column, "Street" in one cell and a number in another are unrelated, so each
+ * cell is judged alone. Everything else is judged as a whole line.
+ */
+export function addressRowTest(table: Table | null): (line: string) => boolean {
+  const names = table?.header.map(normalizeHeader) ?? [];
+  const apart = table?.named && table.header.length >= 3 && !names.some((n) => ADDRESS_HEADERS.has(n) || ADDRESS_PARTS.has(n));
+  if (!apart) return lineLooksLikeAddress;
+  return (line) => lineLooksLikeAddress(line) && splitLine(line, table!.delimiter).some(lineLooksLikeAddress);
+}
+const splitLine = (line: string, delimiter: string): string[] => readRows(line, delimiter).next().value?.cells ?? [];
+
+export function scanAddresses(text: string, maxChars = 200_000, deadline = Infinity): AddressScan {
   const scanned = text.length > maxChars ? text.slice(0, maxChars) : text;
   const lines = scanned.split(/\r?\n/).map(stripLineNumber);
   const findings: Finding[] = [];
+  const rowTest = addressRowTest(readTable(lines.join('\n'), 3));
+  // Some programs put quotes around every cell, which would hide ", 560001".
+  const isAddress = (line: string): boolean => rowTest(line) || (line.includes('"') && rowTest(line.replace(/"/g, ' ')));
+  let cut = false;
+  let seen = 0;
   let offset = 0;
   for (const line of lines) {
-    if (lineLooksLikeAddress(line)) {
+    if (++seen % 1024 === 0 && Date.now() > deadline) {
+      cut = true;
+      break;
+    }
+    if (isAddress(line)) {
       const trimmed = line.trim();
       const start = offset + line.indexOf(trimmed);
       findings.push({
@@ -170,5 +198,5 @@ export function scanAddresses(text: string, maxChars = 200_000): AddressScan {
     const rows = lines.slice(header.index + 1).filter((l) => l.trim().length > 0).length;
     dataset = { column: header.column, rows };
   }
-  return { findings, dataset };
+  return { findings, dataset, ...(cut ? { cut } : {}) };
 }

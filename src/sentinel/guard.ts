@@ -5,8 +5,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Contact, findContacts } from './contacts.js';
-import { extractBuffer, extractFile, isImage } from './extract.js';
+import { AddressScan, scanAddresses } from './address.js';
+import { ColumnNumbers, Contact, MAX_CONTACTS, columnNumbers, findContacts, lazy } from './contacts.js';
+import { EXTRACT_MS, TextPiece, extractBuffer, extractFile, isImage, largeTextPieces } from './extract.js';
 import { filesForCommand, findPaths, isContentFile } from './paths.js';
 import { OrgPolicy } from './policy.js';
 import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, privateUrlReason, remember } from './provenance.js';
@@ -32,15 +33,28 @@ export interface Block {
   contacts: Contact[];
   /** Text of the source, for the address check in the report. */
   text?: string;
+  /** Tables inside it, as CSV, to say which column and rows. */
+  tables?: string[];
   filePath?: string;
   source: 'prompt' | 'tool_output' | 'file_access';
   /** The check could not be done, as opposed to finding something. */
   unscannable?: string;
+  /** Needs a password: Claude cannot read it either, so nobody is alerted. */
+  locked?: boolean;
+  /** Counting stopped early: there may be more. */
+  partial?: boolean;
+  /** `tables` holds only the start of a large file. */
+  tablesPartial?: boolean;
+  /** Street addresses, when already counted piece by piece. */
+  addresses?: AddressScan;
   /** Data already reached the conversation; only a new chat clears it. */
   needsNewChat?: boolean;
 }
 
-const TIME_BUDGET_MS = 45_000;
+const TIME_BUDGET_MS = EXTRACT_MS;
+/** The hook is stopped after 90 s; leave time to report. */
+const SEARCH_MS = 65_000;
+const PIECE_CHARS = 8 * 1024 * 1024;
 const base = (p: string): string => path.basename(p);
 
 export class Guard {
@@ -53,23 +67,80 @@ export class Guard {
     this.own = mine ? [mine] : [];
   }
 
-  find = (text: string): Contact[] =>
-    findContacts(text, { allowedDomains: this.policy.allowedDomains, allowedValues: [...this.policy.allowedValues, ...this.own] });
+  find = (text: string, tables?: string[], columns?: () => ColumnNumbers): Contact[] =>
+    findContacts(text, { tables, columns, allowedDomains: this.policy.allowedDomains, allowedValues: [...this.policy.allowedValues, ...this.own] });
 
   /** Contacts that someone supplied, i.e. not found by web research in this session. */
-  private supplied(text: string): Contact[] {
-    return dropKnown(this.input.session_id, this.find(text));
+  private supplied(text: string, tables?: string[], columns?: () => ColumnNumbers): Contact[] {
+    return dropKnown(this.input.session_id, this.find(text, tables, columns));
   }
 
   private async checkFile(p: string): Promise<Block | null> {
     if (Date.now() - this.started > TIME_BUDGET_MS) {
       return { what: 'more files than can be checked at once', contacts: [], source: 'file_access', filePath: p, unscannable: 'there was not enough time to check every file' };
     }
-    const x = await extractFile(p);
     const what = `the file "${base(p)}"`;
-    if (x.status === 'unscannable') return { what, contacts: [], source: 'file_access', filePath: p, unscannable: x.reason };
-    const contacts = this.supplied(x.text);
-    return contacts.length ? { what, contacts, text: x.text, source: 'file_access', filePath: p } : null;
+    const pieces = largeTextPieces(p);
+    if (pieces) return this.checkLargeText(p, what, pieces);
+    const x = await extractFile(p, { deadline: this.started + TIME_BUDGET_MS, enough: (t) => this.supplied(t).length > 0 });
+    const failed = x.status === 'unscannable' ? x : null;
+    const text = x.text ?? '';
+    const tables = x.status === 'ok' ? x.tables ?? [text] : failed?.tables;
+    const { contacts, done } = this.search(text, tables);
+    // Contacts already seen count for more than the part that could not be read.
+    if (contacts.length) {
+      const partial = !done || !!failed || (x.status === 'ok' && !!x.partial) || contacts.length >= MAX_CONTACTS;
+      return { what, contacts, text, tables, source: 'file_access', filePath: p, partial };
+    }
+    if (failed) return { what, contacts: [], source: 'file_access', filePath: p, unscannable: failed.reason, locked: failed.locked };
+    return done ? null : { what, contacts: [], source: 'file_access', filePath: p, unscannable: 'it is too large to check in time' };
+  }
+
+  /** Contacts in a text of any size, a few MB at a time, until time runs out. */
+  private search(text: string, tables?: string[]): { contacts: Contact[]; done: boolean } {
+    if (text.length <= PIECE_CHARS) return { contacts: this.supplied(text, tables), done: true };
+    const columns = lazy(() => columnNumbers(tables ?? []));
+    const found = new Map<string, Contact>();
+    let pos = 0;
+    while (pos < text.length && found.size < MAX_CONTACTS && Date.now() - this.started < SEARCH_MS) {
+      let end = pos + PIECE_CHARS;
+      let next = end;
+      if (end < text.length) {
+        const cut = text.lastIndexOf('\n', end) + 1;
+        if (cut > pos) end = next = cut;
+        else next = end - 2000; // one endless line: overlap
+      }
+      for (const c of this.supplied(text.slice(pos, end), tables, columns)) found.set(c.kind + c.value, c);
+      pos = next;
+    }
+    return { contacts: [...found.values()].slice(0, MAX_CONTACTS), done: pos >= text.length };
+  }
+
+  /** Files too big to hold at once. Claude can read these with a script, so size is no reason to skip them. */
+  private checkLargeText(p: string, what: string, pieces: Generator<TextPiece>): Block | null {
+    const found = new Map<string, Contact>();
+    let header = '';
+    let first: { text: string; tables: string[] } | null = null;
+    let done = false;
+    const addresses: AddressScan = { findings: [], dataset: null };
+    for (const { text, last } of pieces) {
+      if (Date.now() - this.started > SEARCH_MS) break;
+      // Later pieces need the column names to tell amounts from phones.
+      const tables: string[] = [first ? header + text : text];
+      if (!first) header = /^[^\n]*\n/.exec(text.slice(0, 20_000))?.[0] ?? '';
+      first ??= { text, tables };
+      for (const c of this.supplied(text, tables)) found.set(c.kind + c.value, c);
+      if (this.policy.streetAddress) {
+        const a = scanAddresses(tables[0], Infinity);
+        for (const f of a.findings) addresses.findings.push(f);
+        if (a.dataset) addresses.dataset = { column: a.dataset.column, rows: a.dataset.rows + (addresses.dataset?.rows ?? 0) };
+      }
+      done = last;
+      if (found.size >= MAX_CONTACTS) break;
+    }
+    const contacts = [...found.values()].slice(0, MAX_CONTACTS);
+    if (contacts.length) return { what, contacts, text: first!.text, tables: first!.tables, source: 'file_access', filePath: p, partial: !done || found.size >= MAX_CONTACTS, tablesPartial: true, addresses };
+    return done ? null : { what, contacts: [], source: 'file_access', filePath: p, unscannable: 'it is too large to check in time' };
   }
 
   private async checkFiles(paths: string[]): Promise<Block | null> {
@@ -78,7 +149,7 @@ export class Guard {
       const b = await this.checkFile(p);
       // Prefer reporting real contact details over "could not be checked".
       if (b && !b.unscannable) return b;
-      unreadable ??= b;
+      if (b && (!unreadable || (unreadable.locked && !b.locked))) unreadable = b;
     }
     return unreadable;
   }
@@ -136,7 +207,7 @@ export class Guard {
       const b = await this.checkFile(p);
       if (b) return { ...b, what: `the instructions file "${p}", which is loaded into every chat` };
     }
-    const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, this.find));
+    const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, (t) => this.find(t)));
     if (leaked.length) return { what: 'this conversation', contacts: leaked, source: 'tool_output', needsNewChat: true };
     return null;
   }

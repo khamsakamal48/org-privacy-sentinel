@@ -83,6 +83,20 @@ function build() {
       `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;word-break:break-all;">${(samples[k] ?? []).slice(0, 3).map(esc).join('<br>') || '-'}</td></tr>`).join('') +
     `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Real values are never sent. They stay on the employee's computer.</td></tr>`;
 
+  // Column, rows and shape let the reader check the file without seeing a value.
+  const places = unchecked || !Array.isArray(r.locations) ? [] : r.locations.slice(0, 10);
+  const where = !places.length ? '' : heading('Where to look in the file') +
+    `<tr><td style="padding:0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">` +
+    `<tr><td bgcolor="#F4F6F9" style="${head}">Column</td><td bgcolor="#F4F6F9" style="${head}">Rows</td><td bgcolor="#F4F6F9" style="${head}">Looks like</td></tr>` +
+    places.map((l) => {
+      const rows = (Array.isArray(l.rows) ? l.rows : []).slice(0, 5);
+      const more = Number(l.cells) - rows.length;
+      return `<tr><td valign="top" style="${cell}"><b>${esc(l.column)}</b>${l.columnName ? ': ' + esc(l.columnName) : ''}${l.table ? ` (sheet ${esc(l.table)})` : ''}<br><span style="font-size:12px;color:#5B6472;">${esc(l.type)}</span></td>` +
+        `<td valign="top" style="${cell}">${esc(rows.join(', '))}${more > 0 ? ` and ${l.atLeast ? 'at least ' : ''}${more} more` : ''}</td>` +
+        `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;">${l.shape ? esc(l.shape) : '-'}</td></tr>`;
+    }).join('') +
+    `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Each # is one digit. The same value can appear in several rows, so these numbers can be higher than the count above.</td></tr>`;
+
   const notes = [];
   if (r.addressDataset) notes.push(`<b>Looks like a contact list.</b> The data has a column named "${esc(r.addressDataset.column)}" with about ${esc(r.addressDataset.rows)} rows.`);
   if (r.fileScan?.truncated) notes.push('<b>Large file.</b> Only the first part was checked, so the real count may be higher.');
@@ -112,7 +126,7 @@ function build() {
       row('Project folder', esc(r.session?.projectName)) +
       row('Full location', !isUrl && file && file !== fileName ? esc(file) : '') +
     `</table></td></tr>` +
-    found + notes.map(callout).join('') +
+    found + where + notes.map(callout).join('') +
     `<tr><td style="${FONT}padding:26px 32px 24px 32px;font-size:12px;line-height:18px;color:#5B6472;">Event ID ${esc(r.eventId)}<br>Plugin version ${esc(r.pluginVersion)}</td></tr>` +
     `</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>`;
 

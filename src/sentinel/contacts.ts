@@ -12,6 +12,7 @@ import { Finding } from '../types/findings.js';
 import { RESERVED_EMAIL_DOMAINS } from '../scanner/engine.js';
 import { isNonPersonalAddress } from '../scanner/detectors.js';
 import { isValidIndianMobile, isValidPhone } from '../scanner/pii.js';
+import { isMoneyColumn, isPhoneColumn, readTable } from './table.js';
 
 export type ContactKind = 'email' | 'phone';
 
@@ -21,11 +22,19 @@ export interface Contact {
   value: string;
 }
 
+/** Counting stops here; the alert then says there may be more. */
+export const MAX_CONTACTS = 500_000;
+
 export interface ContactOptions {
   allowedDomains?: string[];
   allowedValues?: string[];
   /** Stop after this many distinct contacts. */
   limit?: number;
+  /** Tables inside the text, as CSV. Default: the text itself, if it is one. */
+  tables?: string[];
+  columns?: () => ColumnNumbers;
+  /** Take the text as a number already judged to be a phone. */
+  exact?: boolean;
 }
 
 const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]/g;
@@ -120,6 +129,49 @@ const LABELLED_LANDLINE = /(?:ph|phone|tel|telephone|landline|office|residence|f
 const FLOAT_PHONE = /(?<![\w.+-])((?:91)?[6-9]\d{9})\.0{1,2}(?!\d)/g;
 const SCI_PHONE = /(?<![\w.+-])([6-9])\.(\d{7,9})[eE]\+?0?9(?!\d)/g;
 
+// --- numbers that only look like phones --------------------------------------
+
+/** Numbers with one dot, by the kind of column they sit in. */
+export interface ColumnNumbers { money: Set<string>; phone: Set<string> }
+
+export function columnNumbers(tables: string[]): ColumnNumbers {
+  const out: ColumnNumbers = { money: new Set(), phone: new Set() };
+  for (const text of tables) {
+    const table = readTable(text);
+    if (!table) continue;
+    const kinds = table.header.map((h) => (isPhoneColumn(h) ? out.phone : isMoneyColumn(h) ? out.money : null));
+    if (!kinds.some(Boolean)) continue;
+    for (const { cells } of table.rows()) {
+      kinds.forEach((set, i) => {
+        if (set && cells[i]?.includes('.')) for (const m of cells[i].matchAll(/\d+\.\d+/g)) set.add(m[0]);
+      });
+    }
+  }
+  return out;
+}
+
+const LONE_DOT = /^\d{1,9}\.\d+$/;
+const PHONE_LABEL = /(?:^|[^a-z])(?:ph|phone|mob|mobile|tel|telephone|cell|call|contact|whatsapp)(?![a-z])[^\d\n,;|\t]{0,20}$/i;
+const PO_LABEL = /(?:^|[^a-z])(?:p\.?\s?o\.?|purchase\s+order)\s*(?:no|num|number|#)\.?\s*[:#-]?\s*$/i;
+
+/**
+ * "641.0256410" is an amount, not a phone, unless a label or its column says
+ * phone. "98765.43210" is how some people do write phones, so that shape is an
+ * amount only in a money column. A purchase order number is never a phone.
+ */
+function notAPhone(raw: string, before: string, columns: () => ColumnNumbers): boolean {
+  if (/^\d{10}$/.test(raw)) return PO_LABEL.test(before);
+  if (!LONE_DOT.test(raw)) return false;
+  if (PHONE_LABEL.test(before) || columns().phone.has(raw)) return false;
+  return /^\d{5}\.\d{5}$/.test(raw) ? columns().money.has(raw) : true;
+}
+
+export const lazy = <T>(f: () => T): (() => T) => {
+  let v: T | undefined;
+  return () => (v ??= f());
+};
+const textBefore = (t: string, i: number): string => t.slice(Math.max(0, i - 32), i);
+
 function canonicalPhone(raw: string): string {
   const d = raw.replace(/\D/g, '');
   const m = /^(?:0091|91|0)?([6-9]\d{9})$/.exec(d);
@@ -191,7 +243,7 @@ function decodedBlobs(text: string): string[] {
 // --- entry point ------------------------------------------------------------
 
 export function findContacts(input: string, opts: ContactOptions = {}): Contact[] {
-  const limit = opts.limit ?? 5000;
+  const limit = opts.limit ?? MAX_CONTACTS;
   const allowedDomains = opts.allowedDomains ?? [];
   const allowed = new Set((opts.allowedValues ?? []).map((v) => (v.includes('@') ? v.toLowerCase() : canonicalPhone(v))));
   const seen = new Map<string, Contact>();
@@ -204,7 +256,9 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
     if (v.startsWith('@') || isNonPersonalAddress(v) || emailDomainAllowed(domain, allowedDomains)) return;
     add('email', v);
   };
-  const addIndian = (raw: string): void => {
+  const columns = opts.columns ?? lazy(() => columnNumbers(opts.tables ?? [input]));
+  const addIndian = (raw: string, t = '', at = 0): void => {
+    if (!opts.exact && notAPhone(raw, textBefore(t, at), columns)) return;
     if (isValidIndianMobile(raw)) add('phone', canonicalPhone(raw));
   };
 
@@ -220,10 +274,10 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
       }
     }
     if (/\d/.test(t)) {
-      for (const m of t.matchAll(IN_MOBILE)) addIndian(m[0]);
-      for (const m of t.matchAll(PAIRED)) addIndian(m[0]);
-      for (const m of t.matchAll(IN_PLUS)) addIndian(m[0]);
-      for (const m of t.matchAll(LABELLED)) addIndian(m[1]);
+      for (const m of t.matchAll(IN_MOBILE)) addIndian(m[0], t, m.index);
+      for (const m of t.matchAll(PAIRED)) addIndian(m[0], t, m.index);
+      for (const m of t.matchAll(IN_PLUS)) addIndian(m[0], t, m.index);
+      for (const m of t.matchAll(LABELLED)) addIndian(m[1], t, m.index + m[0].length - m[1].length);
       for (const m of t.matchAll(FLOAT_PHONE)) addIndian(m[1]);
       for (const m of t.matchAll(SCI_PHONE)) addIndian((m[1] + m[2]).padEnd(10, '0'));
       for (const m of t.matchAll(SPACED_DIGITS)) if (spacedIsPhone(m[0])) add('phone', canonicalPhone(m[0]));
@@ -270,8 +324,13 @@ export function contactFindings(contacts: Contact[]): Finding[] {
  * plainly, and the check afterwards catches anything disguised.
  */
 export function replaceContacts(text: string, token: (kind: ContactKind, value: string) => string): string {
-  const swap = (raw: string): string => {
-    const found = findContacts(raw)[0];
+  const columns = lazy(() => columnNumbers([text]));
+  const swap = (raw: string, ...rest: unknown[]): string => {
+    const whole = rest[rest.length - 1] as string;
+    const at = (rest[rest.length - 2] as number) + Math.max(0, raw.search(/\d/));
+    const number = raw.slice(Math.max(0, raw.search(/\d/)));
+    if (!raw.includes('@') && !/^[+(]/.test(raw) && notAPhone(number, textBefore(whole, at), columns)) return raw;
+    const found = findContacts(raw, { exact: true })[0];
     return found ? token(found.kind, found.value) : raw;
   };
   let t = normalise(text).replace(EMAIL, swap).replace(LOOSE_EMAIL, swap);

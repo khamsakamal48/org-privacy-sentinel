@@ -15,8 +15,11 @@ const base = (o) => ({
 const file = { type: 'file_access', tool: 'Read', filePath: 'C:\\Users\\testuser\\OneDrive\\Fundraising 2026\\Donor master list (final).xlsx' };
 export const samples = {
   'blocked-file-high': base({ severity: 'high', source: file, summary: { total: 437, byType: { 'Email Address': 212, 'Phone Number': 205, 'Street Address': 20 } }, samples: [{ type: 'Email Address', masked: 'a***@example.com' }, { type: 'Email Address', masked: 'r***@example.org' }, { type: 'Phone Number', masked: '********34' }, { type: 'Street Address', masked: '[street address]' }], addressDataset: { column: 'address', rows: 212 }, sessionTotals: { events: 3, total: 441, byType: {} } }),
+  'blocked-file-places': base({ severity: 'high', source: file, summary: { total: 116, byType: { 'Phone Number': 115, 'Street Address': 1 } }, samples: [{ type: 'Phone Number', masked: '********46' }, { type: 'Street Address', masked: '[street address]' }], locations: [
+    { type: 'Phone Number', table: null, column: 'T', columnName: 'Mobile <b>evil</b>', cells: 322, rows: [53, 383, 533, 808, 833], shape: '###.#######' },
+    { type: 'Phone Number', table: 2, column: 'D', columnName: null, cells: 1, atLeast: true, rows: [7], shape: '##########' }, { type: 'Street Address', table: null, column: 'R', columnName: 'Comments', cells: 1, rows: [248], shape: null }] }),
   'blocked-prompt-medium': base({}),
-  'blocked-unchecked-low': base({ severity: 'low', source: { ...file, filePath: 'C:\\Donors\\locked.pdf' }, summary: { total: 1, byType: { 'Blocked: could not be checked': 1 } }, samples: [{ type: 'Blocked: could not be checked', masked: '[internal-data]' }] }),
+  'blocked-unchecked-medium': base({ severity: 'medium', source: { ...file, filePath: 'C:\\Donors\\locked.pdf' }, summary: { total: 1, byType: { 'Blocked: could not be checked': 1 } }, samples: [{ type: 'Blocked: could not be checked', masked: '[internal-data]' }] }),
   'allowed-web': base({ action: 'allowed-web-research', severity: 'high', source: { type: 'tool_output', tool: 'WebFetch', filePath: 'https://www.example.org/contact/departments' }, summary: { total: 24, byType: { 'Email Address': 24 } } }),
   'notice-old-plugin': base({ action: undefined, pluginVersion: '0.1.6', severity: 'low', timestamp: '2026-12-30T08:00:00Z' }),
   hostile: base({ user: { email: '<script>alert(1)</script>', osUser: '"><img src=x onerror=1>', hostname: '</td></table>' }, source: { ...file, filePath: 'C:\\x\\<b>evil</b>.csv' }, session: { projectName: "a'b&c" } }),
@@ -43,6 +46,9 @@ const expectName = (name, person) => { if (!render(samples[name]).subject.includ
 expectName('blocked-file-high', 'testuser');
 expectName('name-from-path', 'asha.k');
 expectName('unnamed', 'Unnamed');
+const placesHtml = render(samples['blocked-file-places']).html;
+for (const t of ['Where to look in the file', '53, 383, 533, 808, 833 and 317 more', '###.#######', '(sheet 2)']) if (!placesHtml.includes(t)) problems.push(`places: missing ${t}`);
+if (/Where to look/.test(render(samples['blocked-prompt-medium']).html)) problems.push('older report shows an empty location table');
 const broken = render(null);
 if (!/could not be built|alert/i.test(broken.html)) problems.push('null report: no email');
 console.log(problems.length ? 'FAIL\n' + problems.join('\n') : 'all email checks passed');

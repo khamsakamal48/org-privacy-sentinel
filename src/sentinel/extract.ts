@@ -12,12 +12,41 @@ import * as zlib from 'zlib';
 
 export type Extracted =
   /** `view` is a tidy version for people to read, when `text` holds duplicates or file internals. */
-  | { status: 'ok'; text: string; view?: string }
+  | { status: 'ok'; text: string; view?: string; /** Tables inside it, as CSV. */ tables?: string[]; /** Stopped early, because enough was found and the rest was slow. */ partial?: boolean }
   /** A program or other binary with no readable document inside. */
   | { status: 'opaque'; text: string }
-  | { status: 'unscannable'; reason: string };
+  /** `locked`: needs a password, so Claude cannot read it either. */
+  | { status: 'unscannable'; reason: string; locked?: boolean; /** What could be read before giving up. */ text?: string; tables?: string[] };
 
-export type BinaryReader = (data: Buffer) => Promise<Extracted>;
+export interface ExtractOptions {
+  /** Give up at this time, with what was read so far. */
+  deadline?: number;
+  /** After a while, slow steps (reading pictures) are skipped once this says the text is enough to decide. */
+  enough?: (text: string) => boolean;
+}
+export const EXTRACT_MS = 45_000;
+const SLOW_AFTER_MS = 5_000;
+/** More pictures than this are not read once contacts were found in the text. */
+export const MANY = 5;
+
+/** Decides, before each slow step, whether to go on. `add` collects text; nothing is checked twice. */
+export class Progress {
+  private readonly started = Date.now();
+  private unchecked: string[] = [];
+  private found = false;
+  constructor(private readonly opts: ExtractOptions) {}
+  add(text: string): void { this.unchecked.push(text); }
+  outOfTime(): boolean { return Date.now() > (this.opts.deadline ?? this.started + EXTRACT_MS); }
+  /** `many`: a lot of slow work is left, so do not even start it. */
+  canStop(many = false): boolean {
+    if (!this.opts.enough || (!many && Date.now() - this.started < SLOW_AFTER_MS && !this.outOfTime())) return false;
+    this.found ||= this.opts.enough(this.unchecked.join('\n'));
+    this.unchecked = [];
+    return this.found;
+  }
+}
+
+export type BinaryReader = (data: Buffer, opts: ExtractOptions) => Promise<Extracted>;
 
 /** PDF and image readers need WebAssembly and are supplied by the compiled binary (native/). */
 const readers: { pdf?: BinaryReader; image?: BinaryReader } = {};
@@ -25,11 +54,25 @@ export function registerReaders(r: { pdf?: BinaryReader; image?: BinaryReader })
   Object.assign(readers, r);
 }
 
+/** Larger plain text is read in pieces. */
 export const MAX_SCAN_BYTES = 30 * 1024 * 1024;
-const MAX_UNZIPPED = 120 * 1024 * 1024;
+/** Office files, PDFs, archives and pictures. */
+export const MAX_FILE_BYTES = 200 * 1024 * 1024;
+const MAX_UNZIPPED = 400 * 1024 * 1024;
 const MAX_ENTRIES = 3000;
 
 const unscannable = (reason: string): Extracted => ({ status: 'unscannable', reason });
+export const locked = (): Extracted => ({ status: 'unscannable', reason: 'it is password-protected', locked: true });
+
+/** Office files with a password keep the real document in a stream of this name (directory entries sit on 128-byte steps). */
+function isEncryptedOffice(b: Buffer): boolean {
+  const has = (name: string): boolean => {
+    const n = Buffer.from(name + '\0', 'utf16le');
+    for (let i = b.indexOf(n); i >= 0; i = b.indexOf(n, i + 2)) if (i % 128 === 0) return true;
+    return false;
+  };
+  return has('EncryptedPackage') && has('EncryptionInfo');
+}
 
 const DATA_CONTAINER_EXT = new Set([
   'xls', 'doc', 'ppt', 'xlsb', 'mdb', 'accdb', 'db', 'sqlite', 'sqlite3', 'parquet', 'feather', 'arrow', 'orc', 'avro', 'pkl', 'pickle',
@@ -37,17 +80,78 @@ const DATA_CONTAINER_EXT = new Set([
   'heic', 'heif', 'avif', 'jxl', 'psd', 'ai', 'xps', 'pub', 'vsd', 'one', 'gpg', 'pgp', 'enc', 'age',
 ]);
 
-export async function extractFile(p: string): Promise<Extracted> {
+const CHUNK_BYTES = 8 * 1024 * 1024;
+
+export interface TextPiece { text: string; last: boolean }
+
+/** A text file over the normal limit, in pieces cut at line ends; null when it is not plain text. */
+export function largeTextPieces(p: string, minBytes = MAX_SCAN_BYTES, chunkBytes = CHUNK_BYTES): Generator<TextPiece> | null {
+  let fd: number;
+  let size: number;
+  let head = Buffer.alloc(8192);
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size <= minBytes) return null;
+    size = st.size;
+    fd = fs.openSync(p, 'r');
+  } catch {
+    return null;
+  }
+  let encoding = 'utf-8';
+  try {
+    head = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0));
+    const container = head.subarray(0, 1024).includes('%PDF-') || isImage(head) || starts(head, 0x50, 0x4b) || starts(head, 0x1f, 0x8b) || starts(head, 0xd0, 0xcf, 0x11, 0xe0);
+    if (container || decodeText(head) === null) {
+      fs.closeSync(fd);
+      return null;
+    }
+    let even = 0;
+    let odd = 0;
+    head.forEach((c, i) => { if (c === 0) i % 2 ? odd++ : even++; });
+    if (starts(head, 0xff, 0xfe) || odd > head.length * 0.15) encoding = 'utf-16le';
+    if (starts(head, 0xfe, 0xff) || even > head.length * 0.15) encoding = 'utf-16be';
+  } catch {
+    fs.closeSync(fd);
+    return null;
+  }
+  return (function* () {
+    try {
+      const decoder = new TextDecoder(encoding);
+      const buf = Buffer.alloc(chunkBytes);
+      let rest = '';
+      for (let pos = 0; pos < size; ) {
+        const n = fs.readSync(fd, buf, 0, buf.length, pos);
+        if (n === 0) break;
+        pos += n;
+        const last = pos >= size;
+        const text = rest + decoder.decode(buf.subarray(0, n), { stream: !last }).replace(/\0+/g, '\n');
+        const cut = last ? text.length : text.lastIndexOf('\n') + 1;
+        // One endless line: overlap the pieces, so nothing is split between them.
+        if (cut === 0) {
+          yield { text, last };
+          rest = text.slice(-2000);
+        } else {
+          yield { text: text.slice(0, cut), last };
+          rest = text.slice(cut);
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  })();
+}
+
+export async function extractFile(p: string, opts: ExtractOptions = {}): Promise<Extracted> {
   let data: Buffer;
   try {
     const st = fs.statSync(p);
     if (!st.isFile()) return unscannable('it is not a regular file');
-    if (st.size > MAX_SCAN_BYTES) return unscannable('it is too large to check (over 30 MB)');
+    if (st.size > MAX_FILE_BYTES) return unscannable('it is too large to check (over 200 MB)');
     data = fs.readFileSync(p);
   } catch {
     return unscannable('it could not be opened for checking');
   }
-  return extractBuffer(data, path.extname(p).slice(1).toLowerCase());
+  return extractBuffer(data, path.extname(p).slice(1).toLowerCase(), 0, opts);
 }
 
 const starts = (b: Buffer, ...bytes: number[]): boolean => bytes.every((x, i) => b[i] === x);
@@ -63,29 +167,38 @@ export function isImage(b: Buffer): boolean {
   );
 }
 
-export async function extractBuffer(b: Buffer, ext = '', depth = 0): Promise<Extracted> {
+export async function extractBuffer(b: Buffer, ext = '', depth = 0, opts: ExtractOptions = {}): Promise<Extracted> {
   if (b.length === 0) return { status: 'ok', text: '' };
   if (depth > 4) return unscannable('it has too many archives nested inside each other');
-  if (b.subarray(0, 1024).includes('%PDF-')) return readers.pdf ? readers.pdf(b) : unscannable('PDF reading is not available here');
-  if (isImage(b)) return readers.image ? readers.image(b) : unscannable('image reading is not available here');
-  if (starts(b, 0x50, 0x4b, 3, 4) || starts(b, 0x50, 0x4b, 5, 6)) return extractZip(b, depth);
+  if (b.subarray(0, 1024).includes('%PDF-')) return readers.pdf ? readers.pdf(b, opts) : unscannable('PDF reading is not available here');
+  if (isImage(b)) return readers.image ? readers.image(b, opts) : unscannable('image reading is not available here');
+  if (starts(b, 0x50, 0x4b, 3, 4) || starts(b, 0x50, 0x4b, 5, 6)) return extractZip(b, depth, opts);
   if (starts(b, 0x1f, 0x8b)) {
     try {
-      return await extractBuffer(zlib.gunzipSync(b, { maxOutputLength: MAX_UNZIPPED }), '', depth + 1);
+      return await extractBuffer(zlib.gunzipSync(b, { maxOutputLength: MAX_UNZIPPED }), '', depth + 1, opts);
     } catch {
       return unscannable('the compressed file could not be opened');
     }
   }
   if (starts(b, 0xd0, 0xcf, 0x11, 0xe0)) {
-    return unscannable('it is an old-format or password-protected Office file (save it as .xlsx, .docx or .pptx without a password)');
+    if (isEncryptedOffice(b)) return locked();
+    // Text in these is stored as is, but numbers are not: contacts seen here are
+    // real, while seeing none proves nothing.
+    return { status: 'unscannable', reason: 'it is an old-format or password-protected Office file (save it as .xlsx, .docx or .pptx without a password)', text: readableStrings(b) };
   }
   const text = decodeText(b);
   if (text !== null) return { status: 'ok', text };
   if (DATA_CONTAINER_EXT.has(ext) || /^(?:SQLite format 3|PAR1|Rar!|7z\xbc\xaf|BZh|\xfd7zXZ|ORC|Obj\x01|BM)/.test(b.subarray(0, 16).toString('latin1')) || b.subarray(4, 8).toString('latin1') === 'ftyp') {
-    return unscannable('its format cannot be checked');
+    return { status: 'unscannable', reason: 'its format cannot be checked', text: readableStrings(b) };
   }
-  // Unknown binary: look at the readable strings inside it, in both common encodings.
-  return { status: 'opaque', text: b.toString('latin1').replace(/[^\x20-\x7e\n]+/g, '\n') + '\n' + b.toString('utf16le').replace(/[^\x20-\x7e\n]+/g, '\n') };
+  if (b.length > MAX_SCAN_BYTES) return unscannable('it is too large to check');
+  return { status: 'opaque', text: readableStrings(b) };
+}
+
+/** Unknown binary: the readable strings inside it, in both common encodings (UTF-16 may start on an odd byte). */
+function readableStrings(b: Buffer): string {
+  const part = b.subarray(0, MAX_SCAN_BYTES);
+  return [part.toString('latin1'), part.toString('utf16le'), part.subarray(1).toString('utf16le')].map((s) => s.replace(/[^\x20-\x7e\n]+/g, '\n')).join('\n');
 }
 
 /** Text in UTF-8, UTF-16 (with or without BOM) or a legacy single-byte encoding; null if binary. */
@@ -171,72 +284,183 @@ export function xmlText(xml: string): string {
   return decodeXml(body + '\n' + attrs.join('\n'));
 }
 
-function sheetText(xml: string, shared: string[]): string {
-  const lines: string[] = [];
-  for (const row of xml.matchAll(/<(?:\w+:)?row\b[^>]*>([\s\S]*?)<\/(?:\w+:)?row>/g)) {
-    const cells: string[] = [];
-    for (const c of row[1].matchAll(/<(?:\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g)) {
-      const body = c[2] ?? '';
-      const v = /<(?:\w+:)?v>([\s\S]*?)<\/(?:\w+:)?v>/.exec(body)?.[1];
-      const inline = [...body.matchAll(/<(?:\w+:)?t\b[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/g)].map((t) => t[1]).join('');
-      const formula = /<(?:\w+:)?f\b[^>]*>([\s\S]*?)<\/(?:\w+:)?f>/.exec(body)?.[1];
-      let cell = /t="s"/.test(c[1]) && v !== undefined ? shared[Number(v)] ?? '' : decodeXml(inline || v || '');
-      if (/^\d(?:\.\d+)?E\+?\d+$/i.test(cell)) cell = String(Number(cell));
-      cells.push(cell);
-      if (formula) cells.push(decodeXml(formula));
+const columnIndex = (ref = ''): number => [...ref].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+
+const NON_UTF8 = (b: Buffer): boolean => starts(b, 0xff, 0xfe) || starts(b, 0xfe, 0xff) || b.subarray(0, 64).includes(0);
+const asUtf8 = (b: Buffer): Buffer => (NON_UTF8(b) ? Buffer.from(decodeText(b) ?? '') : b);
+const XML_SLICE = 4 * 1024 * 1024;
+
+/** A large XML part as strings of a few MB, cut after `end` (such as "row>"). */
+function* xmlSlices(b: Buffer, end: string): Generator<string> {
+  for (let pos = 0; pos < b.length; ) {
+    let to = Math.min(pos + XML_SLICE, b.length);
+    if (to < b.length) {
+      let cut = b.lastIndexOf(end, to);
+      if (cut < pos) cut = b.indexOf(end, to);
+      to = cut < 0 ? b.length : cut + end.length;
     }
-    lines.push(cells.map((x) => (/[,"\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x)).join(','));
+    yield b.toString('utf-8', pos, to);
+    pos = to;
   }
-  return lines.join('\n');
 }
 
-/** Worksheets as CSV text (used by the check and by the safe-copy tool). */
-export function xlsxSheets(buf: Buffer): string[] | null {
-  const entries = zipEntries(buf);
-  if (!entries) return null;
-  const read = (re: RegExp) => entries.filter((e) => re.test(e.name));
-  const shared: string[] = [];
-  for (const e of read(/(?:^|\/)sharedStrings\.xml$/i)) {
-    const xml = e.read()?.toString('utf-8') ?? '';
-    for (const si of xml.matchAll(/<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g)) {
-      shared.push(decodeXml([...(si[1] ?? '').matchAll(/<(?:\w+:)?t\b[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/g)].map((t) => t[1]).join('')));
+/** One worksheet as CSV text. Marks the shared strings it uses. */
+function sheetText(data: Buffer, shared: string[], used: Uint8Array, outOfTime: () => boolean): { text: string; cut: boolean } {
+  const lines: string[] = [];
+  let gaps = 0;
+  for (const xml of xmlSlices(asUtf8(data), 'row>')) {
+    if (outOfTime()) return { text: lines.join('\n'), cut: true };
+    for (const row of xml.matchAll(/<(?:\w+:)?row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?row>)/g)) {
+      // Empty rows and cells may be left out of the file: put them back, so that
+      // columns line up and row numbers match what Excel shows.
+      const at = Number(/\br="(\d+)"/.exec(row[1])?.[1] ?? 0);
+      for (; lines.length < at - 1 && gaps < 10_000; gaps++) lines.push('');
+      const cells: string[] = [];
+      const formulas: string[] = [];
+      for (const c of (row[2] ?? '').matchAll(/<(?:\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g)) {
+        const body = c[2] ?? '';
+        const v = (/^<v>([^<]*)<\/v>$/.exec(body) ?? /<(?:\w+:)?v>([\s\S]*?)<\/(?:\w+:)?v>/.exec(body))?.[1];
+        let cell: string;
+        if (v !== undefined && c[1].includes('t="s"')) {
+          cell = shared[Number(v)] ?? '';
+          used[Number(v)] = 1;
+        } else {
+          const inline = body.includes('t') ? [...body.matchAll(/<(?:\w+:)?t\b[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/g)].map((t) => t[1]).join('') : '';
+          cell = decodeXml(inline || v || '');
+          if (/^\d(?:\.\d+)?E\+?\d+$/i.test(cell)) cell = String(Number(cell));
+        }
+        const formula = body.includes('f>') ? /<(?:\w+:)?f\b[^>]*>([\s\S]*?)<\/(?:\w+:)?f>/.exec(body)?.[1] : undefined;
+        const col = columnIndex(/\br="([A-Z]{1,3})\d+"/.exec(c[1])?.[1]);
+        while (cells.length < col && col < 1000) cells.push('');
+        cells.push(cell);
+        if (formula) formulas.push(decodeXml(formula));
+      }
+      cells.push(...formulas);
+      lines.push(cells.map((x) => (/[,"\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x)).join(','));
     }
   }
+  return { text: lines.join('\n'), cut: false };
+}
+
+const SHARED_STRINGS = /(?:^|\/)sharedStrings\.xml$/i;
+const WORKSHEET = /(?:^|\/)worksheets\/[^/]+\.xml$/i;
+
+interface Workbook { sheets: string[]; /** Text outside the cells: strings no cell uses, headers, links, lists. */ rest: string; cut: boolean; size: number }
+
+function readWorkbook(entries: ZipEntry[], outOfTime: () => boolean = () => false): Workbook | null {
+  const out: Workbook = { sheets: [], rest: '', cut: false, size: 0 };
+  const shared: string[] = [];
+  const read = (e: ZipEntry): Buffer | null => {
+    const b = e.read();
+    out.size += b?.length ?? 0;
+    return out.size > MAX_UNZIPPED ? null : b;
+  };
+  for (const e of entries.filter((x) => SHARED_STRINGS.test(x.name))) {
+    const b = read(e);
+    if (!b) return null;
+    for (const xml of xmlSlices(asUtf8(b), 'si>')) {
+      for (const si of xml.matchAll(/<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g)) {
+        shared.push(decodeXml([...(si[1] ?? '').matchAll(/<(?:\w+:)?t\b[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/g)].map((t) => t[1]).join('')));
+      }
+    }
+  }
+  const used = new Uint8Array(shared.length);
   const order = (n: string) => Number(/(\d+)\.xml$/.exec(n)?.[1] ?? 0);
-  return read(/(?:^|\/)worksheets\/[^/]+\.xml$/i)
-    .sort((a, b) => order(a.name) - order(b.name))
-    .map((e) => sheetText(e.read()?.toString('utf-8') ?? '', shared));
+  for (const e of entries.filter((x) => WORKSHEET.test(x.name)).sort((a, b) => order(a.name) - order(b.name))) {
+    if (out.cut) break;
+    const raw = read(e);
+    if (!raw) return null;
+    const b = asUtf8(raw);
+    const s = sheetText(b, shared, used, outOfTime);
+    out.sheets.push(s.text);
+    out.cut ||= s.cut;
+    const from = b.indexOf('sheetData>');
+    const to = b.lastIndexOf('sheetData>');
+    out.rest += '\n' + xmlText(from < 0 || to === from ? b.toString('utf-8') : b.toString('utf-8', 0, from) + '>' + b.toString('utf-8', to + 10));
+  }
+  if (shared.length) out.rest += '\n' + shared.filter((_, i) => !used[i]).join('\n');
+  return out;
+}
+
+/** Worksheets as CSV text, for the safe-copy tool. */
+export function xlsxSheets(buf: Buffer): string[] | null {
+  const entries = zipEntries(buf);
+  return entries && (readWorkbook(entries)?.sheets ?? null);
 }
 
 const OFFICE_BODY = /^(?:word\/(?:document|header\d*|footer\d*|comments|footnotes|endnotes)|ppt\/(?:slides|notesSlides)\/[^/]+|content)\.xml$/i;
 
-async function extractZip(buf: Buffer, depth: number): Promise<Extracted> {
+async function extractZip(buf: Buffer, depth: number, opts: ExtractOptions): Promise<Extracted> {
   const entries = zipEntries(buf);
   if (!entries) return unscannable('the archive is damaged or in an unsupported format');
   if (entries.length > MAX_ENTRIES) return unscannable('the archive holds too many files to check');
-  if (entries.some((e) => e.encrypted)) return unscannable('it is password-protected');
-  const parts: string[] = entries.map((e) => e.name);
+  const files = entries.filter((e) => !e.name.endsWith('/'));
+  if (files.length && files.every((e) => e.encrypted)) return locked();
+  const progress = new Progress(opts);
+  const parts: string[] = [];
   const body: string[] = [];
-  let total = 0;
-  if (entries.some((e) => /^xl\//i.test(e.name))) parts.push(...(xlsxSheets(buf) ?? []));
+  const tables: string[] = [];
+  const add = (t: string): void => { parts.push(t); progress.add(t); };
+  add(entries.map((e) => e.name).join('\n'));
+  // One part that cannot be read does not hide what is in the others.
+  let failure = files.some((e) => e.encrypted) ? 'part of it is password-protected' : '';
+  const result = (partial = false): Extracted => {
+    const text = parts.join('\n');
+    const t = tables.length ? { tables } : {};
+    if (failure && !partial) return { status: 'unscannable', reason: failure, text, ...t };
+    return { status: 'ok', text, ...(body.length ? { view: body.join('\n\n') } : {}), ...t, ...(partial ? { partial } : {}) };
+  };
   const office = entries.some((e) => e.name === '[Content_Types].xml' || e.name === 'mimetype');
-  for (const e of entries) {
-    if (e.name.endsWith('/')) continue;
+  const isXml = (e: ZipEntry): boolean => office && /\.(?:xml|rels|vml)$/i.test(e.name);
+  let total = 0;
+  const workbook = office && files.some((e) => /^xl\//i.test(e.name));
+  if (workbook && !failure) {
+    const w = readWorkbook(files, () => progress.outOfTime());
+    if (!w) failure = 'it is damaged or too large to check once unpacked';
+    else {
+      total = w.size;
+      tables.push(...w.sheets);
+      w.sheets.forEach(add);
+      add(w.rest);
+      if (w.cut) failure = 'it is too large to check in time';
+    }
+  }
+  // Text first, pictures and attachments last: they are slow, and often not needed to decide.
+  const slow = files.filter((x) => !isXml(x));
+  for (const e of [...files.filter(isXml), ...slow]) {
+    if (e.encrypted) continue;
     // Fonts, themes and styles never carry people's data.
     if (office && /(?:^|\/)(?:theme\d*|styles|fontTable|webSettings|settings)\.xml$|\.(?:odttf|fntdata|ttf|emf|wmf)$/i.test(e.name)) continue;
+    if (workbook && (SHARED_STRINGS.test(e.name) || WORKSHEET.test(e.name))) continue;
+    if (!isXml(e) && progress.canStop(slow.length > MANY)) return result(true);
+    if (progress.outOfTime()) {
+      failure ||= 'there was not enough time to check everything inside it';
+      break;
+    }
     const data = e.read();
-    if (!data) return unscannable(`"${path.basename(e.name)}" inside it could not be opened`);
+    if (!data) {
+      failure ||= `"${path.basename(e.name)}" inside it could not be opened`;
+      continue;
+    }
     total += data.length;
-    if (total > MAX_UNZIPPED) return unscannable('it is too large to check once unpacked');
-    if (office && /\.(?:xml|rels|vml)$/i.test(e.name)) {
-      const t = xmlText(decodeText(data) ?? '');
-      parts.push(t);
+    if (total > MAX_UNZIPPED) {
+      failure ||= 'it is too large to check once unpacked';
+      break;
+    }
+    if (isXml(e)) {
+      const xml = decodeText(data) ?? '';
+      const t = xmlText(xml);
+      add(t);
+      // A pivot table keeps its own copy of the data, in attributes.
+      if (/pivotCache/i.test(e.name)) add(decodeXml([...xml.matchAll(/\sv="([^"]{3,2000})"/g)].map((m) => m[1]).join('\n')));
       if (OFFICE_BODY.test(e.name)) body.push(t.replace(/\n{3,}/g, '\n\n').trim());
       continue;
     }
-    const inner = await extractBuffer(data, path.extname(e.name).slice(1).toLowerCase(), depth + 1);
-    if (inner.status === 'unscannable') return unscannable(`"${path.basename(e.name)}" inside it: ${inner.reason}`);
-    parts.push(inner.text);
+    const inner = await extractBuffer(data, path.extname(e.name).slice(1).toLowerCase(), depth + 1, opts);
+    if (inner.text) add(inner.text);
+    if (inner.status === 'unscannable') failure ||= `"${path.basename(e.name)}" inside it: ${inner.reason}`;
+    else if (inner.status === 'ok' && inner.partial) return result(true);
+    if (!office) tables.push(...((inner.status !== 'opaque' && inner.tables) || (inner.text ? [inner.text] : [])));
   }
-  return { status: 'ok', text: parts.join('\n'), ...(body.length ? { view: body.join('\n\n') } : {}) };
+  return result();
 }

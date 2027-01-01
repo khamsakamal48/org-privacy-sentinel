@@ -190,6 +190,7 @@ describe('report masking and severity', () => {
     expect(rateSeverity([f('email-address', 'a@b.co')], 'prompt', null, t)).toBe('medium');
     expect(rateSeverity(Array(3).fill(f('email-address', 'a@b.co')), 'tool_output', null, t)).toBe('medium');
     expect(rateSeverity(Array(20).fill(f('email-address', 'a@b.co')), 'tool_output', null, t)).toBe('high');
+    expect(rateSeverity([f('unscannable', '')], 'file_access', null, t)).toBe('medium');
     expect(rateSeverity([], 'tool_output', { column: 'address', rows: 50 }, t)).toBe('high');
   });
 

@@ -4,7 +4,7 @@ import Core from 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js';
 import langFile from '../node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz' with { type: 'file' };
 import { gunzipSync } from 'zlib';
 import { readFileSync } from 'fs';
-import type { Extracted } from '../src/sentinel/extract.js';
+import type { Extracted, ExtractOptions } from '../src/sentinel/extract.js';
 
 let ready;
 async function engine() {
@@ -18,7 +18,7 @@ async function engine() {
   return ready;
 }
 
-export async function ocrImage(data: Uint8Array): Promise<Extracted> {
+export async function ocrImage(data: Uint8Array, opts: ExtractOptions = {}): Promise<Extracted> {
   try {
     const { M, api } = await engine();
     M.FS.writeFile('/input', data);
@@ -26,6 +26,7 @@ export async function ocrImage(data: Uint8Array): Promise<Extracted> {
     // Sideways and upside-down photos: retry rotated when little text is found upright.
     // 1, 8, 6, 3 are the EXIF codes for upright, left, right and upside down.
     for (const turn of [1, 8, 6, 3]) {
+      if (seen.length && opts.deadline && Date.now() > opts.deadline) return { status: 'unscannable', reason: 'there was not enough time to check the image', text: seen.join('\n') };
       if (api.SetImageFile(turn, 0) === 1) return { status: 'unscannable', reason: 'the image could not be opened for checking' };
       api.Recognize(null);
       seen.push(api.GetUTF8Text());

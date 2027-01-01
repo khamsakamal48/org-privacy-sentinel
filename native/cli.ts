@@ -4,7 +4,7 @@ import { main } from '../src/sentinel/cli.js';
 
 registerReaders({
   // Loaded on demand: most prompts involve no PDF or image.
-  pdf: async (b) => (await import('./pdf.js')).readPdf(b),
-  image: async (b) => (await import('./ocr.js')).ocrImage(b),
+  pdf: async (b, opts) => (await import('./pdf.js')).readPdf(b, opts),
+  image: async (b, opts) => (await import('./ocr.js')).ocrImage(b, opts),
 });
 void main();

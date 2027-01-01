@@ -14,6 +14,7 @@ import * as https from 'https';
 import * as os from 'os';
 import * as path from 'path';
 import { Finding } from '../types/findings.js';
+import type { Location } from './locate.js';
 import { NotifyPolicy, OrgPolicy, ReportSeverity, severityRank } from './policy.js';
 
 export type ReportSource = 'prompt' | 'tool_output' | 'file_access';
@@ -43,6 +44,8 @@ export interface Report {
   summary: { total: number; byType: Record<string, number>; categories: Record<string, number> };
   samples: { type: string; masked: string }[];
   addressDataset: { column: string; rows: number } | null;
+  /** Files only: columns, row numbers and masked shapes, so an alert can be checked. */
+  locations?: Location[];
   /** Running totals for this Claude session on this machine, this event included. */
   sessionTotals?: { events: number; total: number; byType: Record<string, number> } | null;
   /** For file_access reports: the file was larger than the scan cap, so counts are a lower bound. */
@@ -89,6 +92,8 @@ export function rateSeverity(
   if (n >= thresholds.highCount) return 'high';
   if (findings.some((f) => f.severity === 'critical')) return 'high';
   if (n >= thresholds.mediumCount) return 'medium';
+  // Blocked unseen: Claude might have been able to read it, so someone should look.
+  if (findings.some((f) => f.ruleId === 'unscannable')) return 'medium';
   // A person typing someone's details straight into a prompt is deliberate.
   if (source === 'prompt' && n > 0 && findings.some((f) => f.category === 'pii')) return 'medium';
   return 'low';

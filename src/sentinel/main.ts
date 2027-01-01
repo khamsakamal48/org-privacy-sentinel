@@ -19,6 +19,7 @@ import { recordPrompt } from '../hook/stats.js';
 import { collectText, resolveToolGuardConfig } from '../hook/tool-guard.js';
 import { Finding, ScanResult } from '../types/findings.js';
 import { scanAddresses } from './address.js';
+import { locate } from './locate.js';
 import { extractFilePaths, fileKey, readDataFile } from './files.js';
 import { contactFindings } from './contacts.js';
 import { Block, Guard, HookPayload, withhold } from './guard.js';
@@ -288,12 +289,19 @@ const FOR_CLAUDE =
   ' Do not try to get this data another way (other commands, scripts, copies, conversions or partial reads). Tell the user it was stopped, and suggest a safe copy.';
 
 async function reportBlock(b: Block, input: HookPayload, cwd: string, version: string, policy: OrgPolicy): Promise<void> {
+  if (b.locked) {
+    debugLog(`${input.hook_event_name} BLOCKED password-protected file, no alert`);
+    return;
+  }
   const findings = contactFindings(b.contacts);
   let dataset: ReportContext['dataset'] = null;
   if (b.text && policy.streetAddress) {
-    const addr = scanAddresses(b.text, 200_000);
-    findings.push(...addr.findings);
-    dataset = addr.dataset;
+    const deadline = Date.now() + 8000;
+    for (const a of b.addresses ? [b.addresses] : (b.tables ?? [b.text]).map((t) => scanAddresses(t, Infinity, deadline))) {
+      if (a.cut) b.partial = true;
+      for (const f of a.findings) findings.push(f);
+      dataset ??= a.dataset;
+    }
   }
   // Claude may retry the same file several times: one alert per file and session.
   if (b.filePath && fileAlreadyReported(input.session_id, `block|${fileKey(b.filePath)}`)) return;
@@ -306,6 +314,17 @@ async function reportBlock(b: Block, input: HookPayload, cwd: string, version: s
     policy
   );
   report.action = 'blocked';
+  if (b.partial) report.fileScan = { truncated: true };
+  // Something was found and the rest is unknown: never rate that below "could not be checked".
+  if (b.partial && report.severity === 'low') report.severity = 'medium';
+  if (b.filePath && b.tables) {
+    try {
+      const where = locate(b.tables, b.contacts, policy.streetAddress);
+      report.locations = b.partial || b.tablesPartial ? where.map((l) => ({ ...l, atLeast: true })) : where;
+    } catch (e) {
+      debugLog(`locate failed: ${(e as Error).name}`); // extra detail only: never lose the alert over it
+    }
+  }
   report.sessionTotals = addToSessionTotals(input.session_id, report.summary.byType);
   const notified = await deliver(report, policy);
   debugLog(`${input.hook_event_name} BLOCKED ${b.contacts.length} contact(s), severity=${report.severity}, notified=${notified}`);
