@@ -54,3 +54,7 @@ Team List.csv
 *.PRIVATE-KEY-do-not-share*.csv
 *.safe.*
 .codegraph/
+
+# Alert address and keys: only in the package uploaded to claude.ai
+org-private.json
+managed-settings.private.json

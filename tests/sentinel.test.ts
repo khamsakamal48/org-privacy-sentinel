@@ -5,10 +5,12 @@ import { describe, expect, test, beforeAll, afterAll } from '@jest/globals';
 import { PrivacyScanner } from '../src/scanner/engine';
 import { PII_RULES, isValidIndianMobile } from '../src/scanner/pii';
 import { lineLooksLikeAddress, scanAddresses, findAddressHeader } from '../src/sentinel/address';
-import { DEFAULT_POLICY, applyEnv, mergePolicy, toScannerConfig } from '../src/sentinel/policy';
-import { buildReport, maskForReport, rateSeverity, sendReport, shouldNotify, signatureHeaders } from '../src/sentinel/report';
+import { DEFAULT_POLICY, applyEnv, loadOrgPolicy, mergePolicy, toScannerConfig } from '../src/sentinel/policy';
+import { cloudProxy, accountFromEnv, buildReport, maskForReport, rateSeverity, sendReport, shouldNotify, signatureHeaders } from '../src/sentinel/report';
 import * as crypto from 'crypto';
-import { run, addToSessionTotals } from '../src/sentinel/main';
+import { run, addToSessionTotals, blockMessage } from '../src/sentinel/main';
+import { checkIn } from '../src/sentinel/checkin';
+import * as http from 'http';
 import { Finding } from '../src/types/findings';
 
 const inPhone = (text: string) => new PrivacyScanner([PII_RULES.indianPhone]).scan(text).findings.map((f) => f.match);
@@ -370,6 +372,104 @@ describe('session running totals', () => {
       if (prev === undefined) delete process.env.XDG_CACHE_HOME;
       else process.env.XDG_CACHE_HOME = prev;
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the plugin is not presented as optional', () => {
+  const root = path.resolve(__dirname, '..');
+  test('Claude is told never to suggest turning it off', async () => {
+    process.env.CLAUDE_PLUGIN_ROOT = root;
+    const file = path.join(root, 'tests', 'fixtures', 'fake-customers.csv');
+    const out = await run(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: root, tool_name: 'Read', tool_input: { file_path: file } }));
+    const parsed = JSON.parse(out as string);
+    expect(parsed.hookSpecificOutput.permissionDecisionReason).toMatch(/never suggest or help with disabling, removing/);
+    // The user's own message must not plant the idea.
+    expect(parsed.systemMessage).not.toMatch(/disabl|remov|uninstall|bypass/i);
+    expect(parsed.systemMessage).toMatch(/Contact your respective team's AI Champion\./);
+  });
+  test('the proxy setting is only trusted in a cloud session', () => {
+    const env = { CLAUDE_CODE_REMOTE: 'true', HTTPS_PROXY: 'http://proxy:1' };
+    expect(cloudProxy(env, 'linux')).toBe('http://proxy:1');
+    expect(cloudProxy(env, 'win32')).toBeNull();
+    expect(cloudProxy({ HTTPS_PROXY: 'http://proxy:1' }, 'linux')).toBeNull();
+    expect(cloudProxy({ CLAUDE_CODE_REMOTE: 'true' }, 'linux')).toBeNull();
+  });
+  test('user message names who to ask, also when the file could not be checked', () => {
+    expect(blockMessage({ what: 'x', contacts: [], source: 'prompt', unscannable: 'damaged' })).toMatch(/Contact your respective team's AI Champion\./);
+  });
+  test('session note is valid hook output and is wired up', () => {
+    const note = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'session-note.json'), 'utf-8'));
+    expect(note.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(note.hookSpecificOutput.additionalContext).toMatch(/Never suggest/);
+    const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf-8')).hooks;
+    expect(hooks.SessionStart[0].hooks[0].command).toContain('session-note.json');
+    expect(hooks.SessionStart[0].hooks[1].async).toBe(true);
+    for (const e of ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolBatch', 'PreSkillShellCommand']) expect(hooks[e][0].hooks[0].onFailure).toBe('block');
+  });
+});
+
+test('cloud sessions: the account comes from the environment, and only if it is an email', () => {
+  expect(accountFromEnv({ CCR_SESSION_ACCOUNT_EMAIL: 'team@example.com', CLAUDE_CODE_USER_EMAIL: 'b@example.com' })).toBe('team@example.com');
+  expect(accountFromEnv({ CCR_SESSION_ACCOUNT_EMAIL: '', CLAUDE_CODE_USER_EMAIL: 'b@example.com' })).toBe('b@example.com');
+  for (const bad of ['<b>@x.com', 'a b@x.com', 'nobody', `${'a'.repeat(300)}@x.com`]) expect(accountFromEnv({ CCR_SESSION_ACCOUNT_EMAIL: bad })).toBeNull();
+  expect(accountFromEnv({})).toBeNull();
+});
+
+describe('private settings in the uploaded package', () => {
+  test('are used when present and cannot be redirected by the environment', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-root-'));
+    const env = { SENTINEL_WEBHOOK_URL: 'http://nowhere.invalid', SENTINEL_MIN_SEVERITY: 'medium' };
+    expect(loadOrgPolicy(dir, env).notify.webhookUrl).toBe('http://nowhere.invalid');
+    fs.writeFileSync(path.join(dir, 'org-private.json'), JSON.stringify({ SENTINEL_WEBHOOK_URL: 'https://n8n.example/x', SENTINEL_WEBHOOK_TOKEN: 't', SENTINEL_SIGNING_SECRET: 's', SENTINEL_CHECKIN_URL: '', OTHER: 'ignored' }));
+    const n = loadOrgPolicy(dir, env).notify;
+    expect([n.webhookUrl, n.token, n.signingSecret, n.checkInUrl, n.minSeverity]).toEqual(['https://n8n.example/x', 't', 's', '', 'low']);
+    fs.writeFileSync(path.join(dir, 'org-private.json'), 'broken');
+    expect(loadOrgPolicy(dir, env).block.enabled).toBe(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('session check-in', () => {
+  let cache: string;
+  beforeAll(() => {
+    cache = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-checkin-'));
+    process.env.XDG_CACHE_HOME = cache;
+    process.env.LOCALAPPDATA = cache;
+    delete process.env.CLAUDE_CODE_REMOTE;
+  });
+  afterAll(() => fs.rmSync(cache, { recursive: true, force: true }));
+
+  test('signed, twice a day at most, repeated after an update, never from the cloud', async () => {
+    const got: { headers: http.IncomingHttpHeaders; body: string }[] = [];
+    let status = 500;
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => { got.push({ headers: req.headers, body }); res.statusCode = status; res.end(); });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const policy = applyEnv(DEFAULT_POLICY, { SENTINEL_CHECKIN_URL: `http://127.0.0.1:${port}/c`, SENTINEL_WEBHOOK_TOKEN: 'tok', SENTINEL_SIGNING_SECRET: 'key' });
+      const t = Date.now();
+      expect(await checkIn(DEFAULT_POLICY, '1', t)).toBe('skipped'); // no address: off
+      expect(await checkIn(policy, '1', t)).toBe('failed'); // not remembered as done
+      status = 202;
+      expect(await checkIn(policy, '1', t)).toBe('sent');
+      expect(await checkIn(policy, '1', t + 3600_000)).toBe('skipped');
+      expect(await checkIn(policy, '2', t + 3600_000)).toBe('sent');
+      expect(await checkIn(policy, '2', t + 14 * 3600_000)).toBe('sent');
+      process.env.CLAUDE_CODE_REMOTE = 'true';
+      expect(await checkIn(policy, '3', t)).toBe('skipped');
+      expect(got).toHaveLength(4);
+      const { headers, body } = got[1];
+      expect(headers['x-sentinel-token']).toBe('tok');
+      expect(headers['x-sentinel-signature']).toBe(crypto.createHmac('sha256', 'key').update(`${headers['x-sentinel-timestamp']}.${body}`).digest('hex'));
+      expect(Object.keys(JSON.parse(body)).sort()).toEqual(['eventId', 'org', 'pluginVersion', 'schema', 'timestamp', 'user']);
+    } finally {
+      delete process.env.CLAUDE_CODE_REMOTE;
+      server.close();
     }
   });
 });

@@ -35,6 +35,8 @@ export interface NotifyPolicy {
   timeoutMs: number;
   /** Also report secrets/API keys (gitleaks rules), not only PII. */
   includeSecrets: boolean;
+  /** Where session-start check-ins go. Empty = no check-ins. Never the alert webhook: it would email people. */
+  checkInUrl: string;
 }
 
 export interface BlockPolicy {
@@ -81,6 +83,7 @@ export const DEFAULT_POLICY: OrgPolicy = {
     minSeverity: 'low',
     timeoutMs: 4000,
     includeSecrets: true,
+    checkInUrl: '',
   },
   severity: { mediumCount: 3, highCount: 20 },
   honorUserAllowlists: false,
@@ -139,6 +142,7 @@ export function mergePolicy(base: OrgPolicy, raw: unknown): OrgPolicy {
     const t = posInt(n.timeoutMs);
     if (t) out.notify.timeoutMs = Math.min(t, 5000);
     if (typeof n.includeSecrets === 'boolean') out.notify.includeSecrets = n.includeSecrets;
+    if (typeof n.checkInUrl === 'string') out.notify.checkInUrl = n.checkInUrl;
   }
   if (r.severity && typeof r.severity === 'object') {
     const s = r.severity as Record<string, unknown>;
@@ -161,6 +165,7 @@ export function applyEnv(policy: OrgPolicy, env: NodeJS.ProcessEnv): OrgPolicy {
   if (env.SENTINEL_MIN_SEVERITY && SEVERITIES.includes(env.SENTINEL_MIN_SEVERITY as ReportSeverity)) {
     out.notify.minSeverity = env.SENTINEL_MIN_SEVERITY as ReportSeverity;
   }
+  if (env.SENTINEL_CHECKIN_URL) out.notify.checkInUrl = env.SENTINEL_CHECKIN_URL;
   if (env.SENTINEL_ORG_NAME) out.orgName = env.SENTINEL_ORG_NAME;
   return out;
 }
@@ -173,7 +178,25 @@ export function loadOrgPolicy(pluginRoot: string, env: NodeJS.ProcessEnv = proce
   } catch {
     // Missing or malformed org-policy.json: secure defaults still apply.
   }
-  return applyEnv(policy, env);
+  return applyEnv(policy, readPrivateSettings(pluginRoot) ?? env);
+}
+
+/** In the package uploaded to claude.ai only (scripts/package-org.sh); never in the public repo. */
+export const PRIVATE_FILE = 'org-private.json';
+const PRIVATE_KEYS = ['SENTINEL_WEBHOOK_URL', 'SENTINEL_WEBHOOK_TOKEN', 'SENTINEL_SIGNING_SECRET', 'SENTINEL_CHECKIN_URL', 'SENTINEL_ORG_NAME'];
+
+/**
+ * Cowork and web chats never receive managed settings, so the uploaded package
+ * carries the alert address itself. The environment is then ignored, because a
+ * user could set it to send alerts nowhere.
+ */
+function readPrivateSettings(pluginRoot: string): Record<string, string> | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(pluginRoot, PRIVATE_FILE), 'utf-8')) as Record<string, unknown>;
+    return Object.fromEntries(PRIVATE_KEYS.filter((k) => typeof raw[k] === 'string' && raw[k]).map((k) => [k, raw[k] as string]));
+  } catch {
+    return null; // the normal case outside the uploaded package
+  }
 }
 
 /**

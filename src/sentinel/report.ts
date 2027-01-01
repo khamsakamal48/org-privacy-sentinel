@@ -13,6 +13,7 @@ import * as http from 'http';
 import * as https from 'https';
 import * as os from 'os';
 import * as path from 'path';
+import * as tls from 'tls';
 import { Finding } from '../types/findings.js';
 import type { Location } from './locate.js';
 import { NotifyPolicy, OrgPolicy, ReportSeverity, severityRank } from './policy.js';
@@ -99,6 +100,31 @@ export function rateSeverity(
   return 'low';
 }
 
+/**
+ * Chat and Cowork run on a temporary cloud machine with no ~/.claude.json login.
+ * Claude Code's own cloud scripts read the account from these. They are not
+ * documented, so their absence must never matter.
+ */
+export function accountFromEnv(env: NodeJS.ProcessEnv): string | null {
+  for (const v of [env.CCR_SESSION_ACCOUNT_EMAIL, env.CLAUDE_CODE_USER_EMAIL]) {
+    if (v && v.length <= 254 && /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(v)) return v;
+  }
+  return null;
+}
+
+/** True on the temporary Linux machines behind Claude Code on the web. */
+export function inCloudSession(env: NodeJS.ProcessEnv = process.env, platform: string = os.platform()): boolean {
+  return platform === 'linux' && env.CLAUDE_CODE_REMOTE === 'true';
+}
+
+/**
+ * Cloud sessions reach the internet through a proxy named in the environment.
+ * Only trusted there: on a laptop, anyone could set it to swallow the alerts.
+ */
+export function cloudProxy(env: NodeJS.ProcessEnv = process.env, platform: string = os.platform()): string | null {
+  return inCloudSession(env, platform) ? env.HTTPS_PROXY || env.https_proxy || null : null;
+}
+
 let cachedEmail: string | null | undefined;
 /**
  * The signed-in Claude account email, from ~/.claude.json (oauthAccount).
@@ -123,6 +149,7 @@ export function claudeAccountEmail(home = os.homedir()): string | null {
       // try the next candidate
     }
   }
+  cachedEmail ??= accountFromEnv(process.env);
   return cachedEmail;
 }
 
@@ -140,7 +167,8 @@ export function buildReport(findings: Finding[], ctx: ReportContext, policy: Org
   }
   let osUser = 'unknown';
   try {
-    osUser = os.userInfo().username;
+    // A cloud machine's login (root) is not a person.
+    if (!inCloudSession()) osUser = os.userInfo().username;
   } catch {
     // ignore
   }
@@ -248,6 +276,20 @@ const postIPv4: Poster = (url, headers, body, timeoutMs) =>
     req.end(body);
   });
 
+/** The cloud proxy may re-sign HTTPS with its own certificate authority, which the machine trusts but our bundled list does not. */
+function proxyPoster(proxy: string): Poster {
+  const ca: string[] = [...tls.rootCertificates];
+  for (const p of [process.env.NODE_EXTRA_CA_CERTS, process.env.SSL_CERT_FILE, '/etc/ssl/certs/ca-certificates.crt']) {
+    try {
+      if (p) ca.push(fs.readFileSync(p, 'utf-8'));
+    } catch {
+      // not there
+    }
+  }
+  // `proxy` and `tls` are Bun's fetch options; the released program runs on Bun.
+  return fetchPoster(((url: string, init: object) => fetch(url, { ...init, proxy, tls: { ca } } as RequestInit)) as typeof fetch);
+}
+
 function fetchPoster(fetchImpl: typeof fetch): Poster {
   return async (url, headers, body, timeoutMs) => {
     const controller = new AbortController();
@@ -268,24 +310,38 @@ export async function sendReport(
 ): Promise<'sent' | 'failed' | 'skipped'> {
   lastSendDetail = '';
   if (!shouldNotify(report, notify)) { lastSendDetail = 'skipped'; return 'skipped'; }
+  return postSigned(notify.webhookUrl, report, notify, fetchImpl);
+}
+
+/** Sign and POST a payload. Never throws. */
+export async function postSigned(url: string, payload: unknown, notify: NotifyPolicy, fetchImpl?: typeof fetch): Promise<'sent' | 'failed'> {
   // Sign at send time (not report time) so outbox retries get a fresh timestamp.
-  const body = JSON.stringify(report);
+  const body = JSON.stringify(payload);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...signatureHeaders(body, notify.signingSecret),
   };
   if (notify.token) headers[notify.headerName] = notify.token;
   try {
-    let status: number;
-    if (fetchImpl) {
-      status = await fetchPoster(fetchImpl)(notify.webhookUrl, headers, body, notify.timeoutMs);
-    } else {
+    let status = 0;
+    const proxy = fetchImpl ? null : cloudProxy();
+    if (proxy) {
       try {
-        status = await postIPv4(notify.webhookUrl, headers, body, notify.timeoutMs);
+        status = await proxyPoster(proxy)(url, headers, body, notify.timeoutMs);
+      } catch (err) {
+        // After a timeout it may have arrived, so sending again could duplicate the alert.
+        if ((err as Error).name === 'AbortError') throw err;
+      }
+    }
+    if (fetchImpl) {
+      status = await fetchPoster(fetchImpl)(url, headers, body, notify.timeoutMs);
+    } else if (status < 200 || status >= 300) {
+      try {
+        status = await postIPv4(url, headers, body, notify.timeoutMs);
       } catch (err) {
         const code = (err as { code?: string }).code ?? '';
         if (!/ENOTFOUND|EAI_|EADDRNOTAVAIL|ENETUNREACH/.test(code)) throw err;
-        status = await fetchPoster(fetch)(notify.webhookUrl, headers, body, notify.timeoutMs);
+        status = await fetchPoster(fetch)(url, headers, body, notify.timeoutMs);
       }
     }
     lastSendDetail = `HTTP ${status}`;

@@ -1,0 +1,451 @@
+{
+  "name": "AI Champions - Privacy Sentinel Check-ins",
+  "nodes": [
+    {
+      "id": "c1",
+      "name": "Check-in Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-champions/check-in",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8d0f7f52-3a0e-4c62-9a65-5f5b8f1c2d10"
+    },
+    {
+      "id": "c2",
+      "name": "Compute Expected Signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "value": "={{ $json.headers['x-sentinel-timestamp'] + '.' + JSON.stringify($json.body) }}",
+        "dataPropertyName": "expectedSignature"
+      }
+    },
+    {
+      "id": "c3",
+      "name": "Signature, Freshness & Schema OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "k1",
+              "leftValue": "={{ $json.expectedSignature }}",
+              "rightValue": "={{ $json.headers['x-sentinel-signature'] }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "k2",
+              "leftValue": "={{ Math.abs(Math.floor(Date.now() / 1000) - Number($json.headers['x-sentinel-timestamp'])) <= 300 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "k3",
+              "leftValue": "={{ $json.body.schema }}",
+              "rightValue": "org-privacy-sentinel/checkin-v1",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "k4",
+              "leftValue": "={{ typeof $json.body.user?.hostname === 'string' && typeof $json.body.user?.osUser === 'string' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "c4",
+      "name": "Accept (202)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        -96
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": true}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "c5",
+      "name": "Reject (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        96
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "c6",
+      "name": "Save Check-in",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        -96
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AI Champions - Check-ins"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "machine",
+              "condition": "eq",
+              "keyValue": "={{ $('Check-in Webhook').first().json.body.user.hostname + '|' + $('Check-in Webhook').first().json.body.user.osUser }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "machine": "={{ $('Check-in Webhook').first().json.body.user.hostname + '|' + $('Check-in Webhook').first().json.body.user.osUser }}",
+            "hostname": "={{ $('Check-in Webhook').first().json.body.user.hostname }}",
+            "os_user": "={{ $('Check-in Webhook').first().json.body.user.osUser }}",
+            "email": "={{ $('Check-in Webhook').first().json.body.user.email ?? '' }}",
+            "platform": "={{ $('Check-in Webhook').first().json.body.user.platform }}",
+            "plugin_version": "={{ $('Check-in Webhook').first().json.body.pluginVersion }}",
+            "last_seen": "={{ $now.toUTC().toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "machine",
+              "displayName": "machine",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "hostname",
+              "displayName": "hostname",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "os_user",
+              "displayName": "os_user",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "platform",
+              "displayName": "platform",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "plugin_version",
+              "displayName": "plugin_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "last_seen",
+              "displayName": "last_seen",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d1",
+      "name": "Every Monday 9 am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d2",
+      "name": "Get Check-ins",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AI Champions - Check-ins"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d3",
+      "name": "Get Teams",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AI Champions - Teams"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d4",
+      "name": "Find Quiet Laptops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        320
+      ],
+      "parameters": {
+        "jsCode": "// Weekly list of laptops that stopped checking in, and accounts that look wrong.\n// Pasted into the n8n Code node \"Find Quiet Laptops\"; keep the two in step.\n// Returns nothing (so no email) when there is nothing to look at.\nconst DAY = 86400000;\nconst QUIET_DAYS = 7;\nconst FORGET_DAYS = 60; // replaced or retired laptops drop off the list\nconst esc = (v) => String(v ?? '').slice(0, 200).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;');\nconst norm = (v) => String(v ?? '').trim().toLowerCase();\nconst niceDay = (d) => new Date(d).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });\n\n// Linux means a Cowork or cloud machine, which only lives for one task.\nconst laptops = $('Get Check-ins').all().map((i) => i.json).filter((r) => r.machine && r.platform !== 'linux' && !Number.isNaN(Date.parse(r.last_seen)));\nconst teams = $('Get Teams').all().map((i) => i.json).filter((t) => norm(t.email));\nconst teamOf = new Map(teams.map((t) => [norm(t.email), t.team]));\nconst age = (r) => (Date.now() - Date.parse(r.last_seen)) / DAY;\nconst line = (r) => `<li><b>${esc(r.os_user || 'Unnamed')}</b> on ${esc(r.hostname)}, ${esc(teamOf.get(norm(r.email)) || r.email || 'no account found')}. Last seen ${niceDay(r.last_seen)}.</li>`;\n\nconst quiet = laptops.filter((r) => age(r) > QUIET_DAYS && age(r) <= FORGET_DAYS).sort((a, b) => Date.parse(a.last_seen) - Date.parse(b.last_seen));\nconst recent = laptops.filter((r) => age(r) <= QUIET_DAYS);\n// Without the team list every account would look unknown.\nconst unknown = teams.length ? recent.filter((r) => !teamOf.has(norm(r.email))) : [];\nconst seen = new Set(laptops.map((r) => norm(r.email)));\nconst never = teams.filter((t) => !seen.has(norm(t.email)));\nif (!quiet.length && !unknown.length && !never.length) return [];\n\nconst part = (title, why, items) => (items.length ? `<h3 style=\"margin:20px 0 4px\">${title}</h3><p style=\"margin:0 0 6px\">${why}</p><ul style=\"margin:0\">${items.join('')}</ul>` : '');\nconst html = `<div style=\"font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1d1d1f;max-width:640px\">\n<p>Each laptop with the Claude privacy check reports in when Claude is opened. These did not, or look unusual. This is a list to check, not proof that anyone removed anything: the person may be on leave or not using Claude.</p>\n${part(`Quiet for more than ${QUIET_DAYS} days`, 'Open Claude on the laptop and check that Privacy Sentinel is still there.', quiet.map(line))}\n${part('Signed in with an account that is not on the team list', 'This may be a personal login.', unknown.map(line))}\n${part('Team accounts never seen', 'Claude has not been opened with this account since check-ins began, or the plugin is missing.', never.map((t) => `<li>${esc(t.team || t.email)}</li>`))}\n<p style=\"margin-top:20px\">Protected in the last ${QUIET_DAYS} days: ${recent.length} laptop${recent.length === 1 ? '' : 's'}.</p></div>`;\nconst count = quiet.length + unknown.length + never.length;\nreturn [{ json: { subject: `Claude privacy check: ${count} ${count === 1 ? 'item' : 'items'} to look at`, html } }];\n"
+      },
+      "notes": "Why Code: compares two tables and writes one email from both. Source: n8n/quiet-laptops.js"
+    },
+    {
+      "id": "d5",
+      "name": "Email AI Champions",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        896,
+        320
+      ],
+      "parameters": {
+        "toRecipients": "REPLACE-WITH-AI-CHAMPIONS-ADDRESS",
+        "subject": "={{ $json.subject }}",
+        "bodyContent": "={{ $json.html }}",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Check-in Webhook": {
+      "main": [
+        [
+          {
+            "node": "Compute Expected Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Expected Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature, Freshness & Schema OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature, Freshness & Schema OK?": {
+      "main": [
+        [
+          {
+            "node": "Accept (202)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept (202)": {
+      "main": [
+        [
+          {
+            "node": "Save Check-in",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Monday 9 am": {
+      "main": [
+        [
+          {
+            "node": "Get Check-ins",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Check-ins": {
+      "main": [
+        [
+          {
+            "node": "Get Teams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Teams": {
+      "main": [
+        [
+          {
+            "node": "Find Quiet Laptops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Quiet Laptops": {
+      "main": [
+        [
+          {
+            "node": "Email AI Champions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  }
+}

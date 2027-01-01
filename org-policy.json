@@ -28,7 +28,8 @@
     "headerName": "X-Sentinel-Token",
     "minSeverity": "low",
     "timeoutMs": 4000,
-    "includeSecrets": true
+    "includeSecrets": true,
+    "checkInUrl": ""
   },
   "severity": {
     "mediumCount": 3,

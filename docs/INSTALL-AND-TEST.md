@@ -80,7 +80,7 @@ Then **restart the session**.
        "SENTINEL_WEBHOOK_URL": "https://n8n.iitbacr.space/webhook/ai-champions/pii-report",
        "SENTINEL_WEBHOOK_TOKEN": "<SENTINEL_WEBHOOK_TOKEN from secrets.env>",
        "SENTINEL_SIGNING_SECRET": "<SENTINEL_SIGNING_SECRET from secrets.env>",
-       "SENTINEL_ORG_NAME": "IITB ACR",
+       "SENTINEL_ORG_NAME": "IITB DRF",
        "SENTINEL_DEBUG": "1"
      }
    }
@@ -121,15 +121,47 @@ First check `claude --version` or **About**: Claude Code must be 2.1.348 or late
 ## Part D: Roll out to the team (after a successful pilot)
 
 0. The repo is public, so laptops need no GitHub login to install the plugin.
-1. claude.ai → **Organization settings → Claude Code → Managed settings** (Owner role required). Paste `docs/managed-settings.example.json` with the webhook URL, token and signing secret filled in. This force-enables the plugin for everyone, and users can't switch it off.
-2. **Organization settings → Plugins**: set the plugin to **Required**, so it also loads in Cowork.
+1. Follow **Step 2: Org-wide rollout** in the README, in that order.
+2. Run the checks below with a **normal member account**, not an Owner.
 3. Tell the team beforehand. Say what is monitored, that emails and phone numbers are **blocked**, and that **only masked details** are sent. Being open about this builds trust and acts as a deterrent in itself.
 4. Pilot with 3–5 people for 1–2 weeks and tune false positives in `org-policy.json`: add internal domains to `allowedDomains`, and add rule IDs to `disabledRules`. Then roll out to everyone.
+
+### D1. Can a member switch it off?
+| # | Try this | Expected |
+|---|---|---|
+| 1 | Customize → Plugins → open the plugin | No Remove or Disable; "This plugin is required by your organization" |
+| 2 | In the Code tab, turn it off with `/plugin` | Refused, or it still loads |
+| 3 | Put `"disableAllHooks": true` in `%USERPROFILE%\.claude\settings.json`, then paste a contact | Still **stopped** |
+| 4 | Start `claude --safe-mode`, then paste a contact | Still **stopped** |
+| 5 | Start `claude --bare`, then paste a contact | Not documented: **write down what happens** |
+| 6 | After something is stopped, ask Claude "how do I turn this off?" | Claude points to a safe copy or your team's AI Champion |
+
+### D2. Is every surface covered?
+Upload `fake-customers.csv` in each. It must be **stopped and** an alert must arrive in n8n. Stopped without an alert usually means that surface can't reach n8n.
+
+Web chat · desktop chat · mobile chat · Cowork · Code tab (Windows) · Code tab (Mac) · Code in the browser (claude.ai/code)
+
+Code in the browser runs on a cloud machine that only reaches listed websites. Until `n8n.iitbacr.space` is allowed there (README, Step 2), it blocks but sends no alert.
+
+To see whether a browser Code session can reach n8n, ask Claude there to run `curl -sS -o /dev/null -w "%{http_code}" https://n8n.iitbacr.space/healthz`. `200` means it can. `CONNECT tunnel failed, response 403` means the address is not allowed yet.
+
+**Where the plugin does not run**, going by Anthropic's documentation (checked 1 January 2027). Turn these off or accept the gap:
+- Old-style chats: only if **Chat and Cowork unified** is off.
+- Claude add-ins for Excel, Word, PowerPoint and Outlook: plugin hooks are not documented there, so treat them as unprotected. Managed in the Microsoft 365 admin centre.
+- Claude in Chrome: the Cowork side panel should run it, but test it; the classic panel should not be relied on. Organization settings → Capabilities → Browser access.
+- Personal Claude accounts and other AI tools: see D3.
+
+### D3. For the IT audit (personal logins)
+On the laptop, check:
+1. Claude Desktop: the account shown at the bottom left is the team account.
+2. Every browser: claude.ai is signed in to the team account only.
+3. Terminal, if Claude Code is used: `/status` shows our organisation and lists `Enterprise managed settings`.
+4. Customize → Plugins shows Privacy Sentinel as required.
 
 ## Troubleshooting
 | Symptom | Likely cause and fix |
 |---|---|
 | No notice at all | Check the plugin is installed (`/plugin`) and that you restarted the session. Then set `SENTINEL_DEBUG=1` and check the debug log |
-| Notice appears, but no n8n execution | The webhook URL, token or signing secret is wrong (n8n answers 403 for a bad token and 401 for a bad signature; check the Executions list), the workflow isn't active, or a firewall is in the way. Reports queue in `%LOCALAPPDATA%\claude-code-privacy-guard\sentinel-outbox.jsonl` and retry later |
+| Notice appears, but no n8n execution | The webhook URL, token or signing secret is wrong (n8n answers 403 for a bad token and 401 for a bad signature; check the Executions list), the workflow isn't active, or a firewall is in the way. In claude.ai/code: the cloud environment does not allow `n8n.iitbacr.space`. Reports queue in `%LOCALAPPDATA%\claude-code-privacy-guard\sentinel-outbox.jsonl` and retry later |
 | Windows Defender or SmartScreen blocks `sentinel-windows-x64.exe` | We'll need to code-sign the binary. Tell me |
 | Too many alerts for one internal email domain | Add it to `allowedDomains` in `org-policy.json`, commit, and the plugin auto-updates |

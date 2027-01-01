@@ -86,21 +86,33 @@ On the test laptop, open Claude Desktop, go to the **Code** tab, and type:
 Then add the webhook settings to `%USERPROFILE%\.claude\settings.json` under `"env"`: URL, token and signing secret. Restart the session. Full test cases are in `docs/INSTALL-AND-TEST.md`, Part C.
 
 ### Step 2: Org-wide rollout (Owner, in the claude.ai admin console)
-1. Go to **Organization settings → Claude Code → Managed settings**. Paste `docs/managed-settings.example.json`, replacing the two `REPLACE-…` values with the ones from `secrets.env`. This does three things:
-   - `extraKnownMarketplaces` + `enabledPlugins`: installs the plugin and turns it on for everyone
-   - `strictKnownMarketplaces`: blocks unapproved plugin sources
-   - `env`: gives every laptop the webhook URL and secrets, so nobody edits files by hand
-2. Go to **Organization settings → Plugins** and add the same plugin set to **Required**, so Cowork loads it too. This is still to be confirmed in the pilot; see `docs/phase0-spike.md`.
-3. Tell staff what is monitored, that emails and phone numbers are blocked, and that only masked details leave the laptop.
-4. Each laptop picks up the plugin the next time Claude starts, with no action from the user. Check it worked: the n8n data table should start showing new `hostname` values.
+Two routes are needed. **Required** covers Cowork and unified chats; **managed settings** cover Claude Code and the Code tab. Do the steps in this order: a missing binary blocks every message on that surface.
+
+1. **Commit the built binaries, then merge to `main`.** Run the GitHub workflow with **Commit the built binaries** ticked. Claude Code installs from `main`, and without the binaries the checker can't start, so it blocks everything.
+2. **Build the two private files:** `ORG_UUID=<organisation id> scripts/package-org.sh`. They land in `~/.config/org-privacy-sentinel/release/` and hold the webhook token and signing key. Never put them in this repo or a shared folder.
+3. **Test the zip on your own account:** [claude.ai/customize/plugins](https://claude.ai/customize/plugins) → **Add → Upload plugin**. Repeat the lock and surface checks in `docs/INSTALL-AND-TEST.md`, Part D.
+4. **Managed settings:** Organization settings → Claude Code → Managed settings. Paste `managed-settings.private.json`.
+5. **Plugin:** Organization settings → Plugins & skills → **Add → Upload a plugin**, then set **Default access** to **Required**. Not "Installed by default": members can turn that off.
+6. Keep **Chat and Cowork unified** on (Organization settings → Capabilities). Old-style chats ignore plugin hooks.
+7. **Code in the browser (claude.ai/code):** blocking works, but its cloud machines can't reach n8n by default, so no alert is sent. Either turn cloud sessions off for the organisation, or: Organization settings → Cloud environments → create a shared environment with **Limited** network access and `n8n.iitbacr.space` under **Allowed domains**; make it the default (Organization settings → Claude Code); then turn off **Allow members to create personal environments**.
+8. Tell staff what is monitored, that emails and phone numbers are blocked, that only masked details leave the laptop, and that each laptop checks in when Claude starts.
+
+Two settings to handle with care:
+- `forceLoginOrgUUID`: a wrong id locks everyone out of Claude Code. Copy it from Organization settings. It only reaches laptops that already get our settings, so it backs up the IT audit and doesn't replace it.
+- `disableSideloadFlags` is left out on purpose. Deployed on a laptop, it makes the desktop app skip Required plugins. A forced plugin already wins over a side-loaded copy.
+
+### Check-ins
+When a session starts, the plugin sends "this laptop is protected" (user, machine, version; nothing about the work), at most twice a day. Every Monday n8n emails a list of laptops that went quiet for 7 days, and accounts that are not on the team list. It is off until `SENTINEL_CHECKIN_URL` is set.
+
+To turn it on: create the n8n table `AI Champions - Check-ins` with text columns `machine`, `hostname`, `os_user`, `email`, `platform`, `plugin_version`, `last_seen`; import `n8n/checkin-workflow.json`; pick the webhook, signing key and Outlook credentials; set the email address; publish. Then rebuild with `SENTINEL_CHECKIN_URL` set. Never use the alert webhook for this.
 
 ### Rotating secrets or changing the webhook
 1. Generate a new value with `openssl rand -hex 32`.
-2. Update the n8n credential **and** the managed settings `env` at the same time. Laptops pick up the change on their next session.
+2. Update the n8n credential, run `scripts/package-org.sh`, then replace **both** the managed settings and the uploaded plugin at the same time. Laptops pick up the change on their next session.
 3. Reports signed with the old key are rejected (401) until each laptop restarts.
 
 ### Removing it
-Delete the plugin entries from managed settings. Optionally, users can delete `%USERPROFILE%\.cache\org-privacy-sentinel`.
+Delete the plugin entries from managed settings, and set the uploaded plugin to **Not available**. Optionally, users can delete `%USERPROFILE%\.cache\org-privacy-sentinel`.
 
 ## Layout
 | Path | What it is |
@@ -113,6 +125,8 @@ Delete the plugin entries from managed settings. Optionally, users can delete `%
 | `native/` | Entry point of the compiled binary, with the PDF and image readers |
 | `tests/scenarios.mjs` | Bypass scenarios, run against the compiled binary |
 | `src/scanner/pii.ts` | Gains the `indianPhone` detector |
+| `scripts/package-org.sh` | Builds the private upload zip (Windows, Mac, Linux) and the filled-in managed settings |
+| `n8n/checkin-workflow.json`, `n8n/quiet-laptops.js` | Check-in intake and the weekly quiet-laptops email |
 | `scripts/send-test-report.sh` | Sends signed fake reports to n8n and checks that the handshake accepts and rejects correctly |
 | `docs/managed-settings.example.json` | What to paste into Managed settings |
 | `docs/INSTALL-AND-TEST.md` | Step-by-step pilot test |
@@ -128,7 +142,7 @@ npm run build:bin   # bun --compile → runtime/sentinel-{windows-x64.exe,linux-
 Don't commit the raw binaries; `.gitignore` blocks them. Instead, run the GitHub workflow with **Commit the built binaries** ticked. It gzips them, smoke-tests the `.exe` on Windows, and commits.
 
 ## Limits (say these to leadership plainly)
-- **Claude Chat (web, desktop, mobile) is not covered.** Hooks don't exist there. Cowork is unconfirmed.
+- **Old-style chats are not covered**, because they ignore plugin hooks. Anthropic's documentation says unified chats and Cowork do run them; confirm each one in the pilot.
 - **Requires Claude Code 2.1.348 or later.** Older versions don't tell hooks about attached images.
 - **Not impossible to bypass.** A local administrator can remove the plugin, and anyone can use a personal device or account. A script written to scramble data on purpose (for example, hiding the file name *and* shifting every digit) can get past a content check.
 - **Images:** blurry, handwritten or non-English text can be missed.

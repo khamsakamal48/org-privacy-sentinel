@@ -39,13 +39,16 @@ function build() {
     : src.tool ? `Result of ${src.tool}` : 'Already present in the conversation';
   const user = r.user ?? {};
   // The Claude account is shared by a team, so the Windows username names the person.
-  // If it is missing, take it from a C:\\Users\\<name> path; otherwise say "Unnamed".
+  // If it is missing, take it from a C:\\Users\\<name> path; otherwise say "Someone".
   const named = (v) => (/^(unknown|public|default|all users)?$/i.test(String(v ?? '').trim()) ? '' : String(v).trim());
   const fromPath = [src.filePath, r.session?.cwd].map((p) => named(String(p ?? '').match(/^[a-z]:[\\/]+users[\\/]+([^\\/]+)/i)?.[1])).find(Boolean);
-  const person = named(user.osUser) || fromPath || 'Unnamed';
+  const known = named(user.osUser) || fromPath;
+  const person = known || 'Someone';
+  // Chat and Cowork run on a temporary online (Linux) computer, which has no Windows username.
+  const online = !known && user.platform === 'linux';
   const account = user.email || 'Unknown account';
   const who = `${person} (${account})`;
-  const lead = person === 'Unnamed' ? `An unnamed user (${account})` : person;
+  const lead = known || (user.email || !online ? who : 'Someone (Claude Chat or Cowork)');
   const A = blocked
     ? { title: `Blocked: ${amounts}`, subject: `Blocked: ${lead} tried to share ${amounts} with Claude`, text: `tried to share ${names} with Claude. Privacy Sentinel, our data protection tool, blocked it.` }
     : { title: `Not blocked: ${amounts}`, subject: `Not blocked: ${lead} shared ${amounts} with Claude`, text: `shared ${names} with Claude. Privacy Sentinel, our data protection tool, noticed it but did not block it.` };
@@ -69,7 +72,7 @@ function build() {
     `<tr><td bgcolor="#F4F6F9" style="${head}">Type</td><td bgcolor="#F4F6F9" align="right" width="60" style="${head}">Count</td><td bgcolor="#F4F6F9" style="${head}">Masked examples</td></tr>` +
     byType.slice(0, 20).map(([k, n]) => `<tr><td valign="top" style="${cell}">${esc(k)}</td><td valign="top" align="right" style="${cell}font-weight:bold;color:${C.main};">${num(n)}</td>` +
       `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;word-break:break-all;">${(samples[k] ?? []).slice(0, 3).map(esc).join('<br>') || '-'}</td></tr>`).join('') +
-    `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Real values are never sent. They stay on the employee's computer.</td></tr>`;
+    `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">${online ? 'Real values are never included in alerts.' : "Real values are never sent. They stay on the employee's computer."}</td></tr>`;
 
   // Column and rows let the reader check the file without seeing a value.
   const places = !Array.isArray(r.locations) ? [] : r.locations.slice(0, 10);
@@ -85,6 +88,7 @@ function build() {
     `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">The same value can appear in several rows, so these numbers can be higher than the count above.</td></tr>`;
 
   const notes = [];
+  if (online) notes.push('<b>Who was it?</b> The team lead can open this Claude account and check its chats from around this time. Chats sync across devices, so the uploaded file can be traced there.');
   if (r.addressDataset) notes.push(`<b>Looks like a contact list.</b> The data has a column named "${esc(r.addressDataset.column)}" with about ${num(r.addressDataset.rows)} rows.`);
   if (r.fileScan?.truncated) notes.push('<b>Large file.</b> Only the first part was checked, so the real count may be higher.');
   const st = r.sessionTotals;
@@ -99,17 +103,17 @@ function build() {
     `<!--[if mso]><table role="presentation" width="640" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF" style="max-width:640px;background-color:#FFFFFF;">` +
     `<tr><td bgcolor="${C.main}" style="background-color:${C.main};padding:22px 32px 24px 32px;">` +
-      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="${FONT}font-size:13px;line-height:18px;color:#FFFFFF;">Privacy Sentinel${r.org ? ' &middot; ' + esc(r.org) : ''}</td>` +
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="${FONT}font-size:13px;line-height:18px;color:#FFFFFF;">Privacy Sentinel${r.org ? ' &middot; ' + esc(String(r.org).replace(/^IITB ACR\b/, 'IITB DRF')) : ''}</td>` +
       `<td align="right"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#FFFFFF" style="${FONT}background-color:#FFFFFF;padding:4px 10px;font-size:12px;line-height:16px;font-weight:bold;color:${C.main};white-space:nowrap;">${C.label} SEVERITY</td></tr></table></td></tr></table>` +
       `<div style="${FONT}padding-top:14px;font-size:23px;line-height:30px;font-weight:bold;color:#FFFFFF;">${esc(A.title)}</div></td></tr>` +
     `<tr><td bgcolor="${C.soft}" style="${FONT}background-color:${C.soft};padding:14px 32px;font-size:14px;line-height:21px;color:#1D2433;"><b>${esc(lead)}</b> ${A.text} The details are below.</td></tr>` +
     `<tr><td style="padding:14px 32px 0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">` +
-      row('Windows user', esc(person) + (!named(user.osUser) && fromPath ? ' (from the file path)' : ''), { strong: true }) +
+      row('Windows user', esc(person) + (online ? ' (name not visible in Claude Chat or Cowork)' : !known ? ' (name not found)' : !named(user.osUser) ? ' (from the file path)' : ''), { strong: true }) +
       row('Claude account', esc(account), { strong: true }) +
       row('Date and time', esc(when(r.timestamp)), { strong: true }) +
       row(isUrl ? 'Web page' : 'File', fileName ? esc(fileName) : '', { strong: true }) +
       row('How it was shared', esc(how)) +
-      row('Computer', esc(user.hostname)) +
+      row('Computer', online ? '' : esc(user.hostname)) +
       row('Project folder', esc(r.session?.projectName)) +
       row('Full location', !isUrl && file && file !== fileName ? esc(file) : '') +
     `</table></td></tr>` +

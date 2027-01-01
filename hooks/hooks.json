@@ -1,6 +1,23 @@
 {
   "description": "Org Privacy Sentinel: stops email addresses and phone numbers supplied by users from reaching Claude, allows ones found by public web research, warns about other personal data, and sends masked reports to the org webhook. Fails closed.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session-note.json\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/runtime/sentinel\"",
+            "timeout": 60,
+            "async": true
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [

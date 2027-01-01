@@ -27,6 +27,8 @@ export const samples = {
   'notice-old-plugin': base({ action: undefined, pluginVersion: '0.1.6', severity: 'low', timestamp: '2026-12-30T08:00:00Z' }),
   hostile: base({ user: { email: '<script>alert(1)</script>', osUser: '"><img src=x onerror=1>', hostname: '</td></table>' }, source: { ...file, filePath: 'C:\\x\\<b>evil</b>.csv' }, session: { projectName: "a'b&c" } }),
   'name-from-path': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'PC-1' }, source: { ...file, filePath: 'C:\\Users\\asha.k\\Desktop\\list.csv' } }),
+  'online-chat': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'vm', platform: 'linux' }, source: { ...file, tool: null, filePath: '/mnt/user-data/uploads/list.xlsx' } }),
+  'online-chat-no-account': base({ user: { email: null, osUser: 'unknown', hostname: 'vm', platform: 'linux' } }),
   unnamed: base({ user: { email: 'team@example.com', osUser: '', hostname: 'PC-1' }, source: { ...file, filePath: 'D:\\list.csv' } }),
   empty: {},
 };
@@ -61,7 +63,14 @@ expectSubject('street-address-only', 'Not blocked: testuser shared 3 street addr
 expectSubject('access-key', 'Not blocked: testuser shared 1 password or access key with Claude');
 expectSubject('dataset-only', 'Not blocked: testuser shared a contact list with Claude');
 expectSubject('name-from-path', 'Blocked: asha.k tried to share 1 email address and 1 phone number with Claude');
-expectSubject('unnamed', 'Blocked: An unnamed user (team@example.com) tried to share 1 email address and 1 phone number with Claude');
+expectSubject('online-chat', 'Blocked: Someone (team@example.com) tried to share 1 email address and 1 phone number with Claude');
+expectSubject('online-chat-no-account', 'Blocked: Someone (Claude Chat or Cowork) tried to share 1 email address and 1 phone number with Claude');
+const chat = render(samples['online-chat']).html;
+for (const t of ['Someone (name not visible in Claude Chat or Cowork)', 'Who was it?', 'IITB DRF']) if (!chat.includes(t)) problems.push(`online chat: missing ${t}`);
+if (/>vm<|IITB ACR|employee's computer/.test(chat)) problems.push('online chat: shows the temporary computer, the old name or a wrong privacy line');
+const laptop = render(samples['blocked-file-high']).html;
+if (/Who was it|not visible/.test(laptop) || !laptop.includes('IITB DRF')) problems.push('laptop alert: chat note shown, or old name');
+expectSubject('unnamed', 'Blocked: Someone (team@example.com) tried to share 1 email address and 1 phone number with Claude');
 const placesHtml = render(samples['blocked-file-places']).html;
 for (const t of ['Where to look in the file', '53, 383, 533, 808, 833 and 317 more', '(sheet 2)']) if (!placesHtml.includes(t)) problems.push(`places: missing ${t}`);
 if (placesHtml.includes('###')) problems.push('places: still shows the removed column');

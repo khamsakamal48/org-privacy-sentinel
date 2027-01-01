@@ -15,7 +15,7 @@ export async function main(): Promise<void> {
     if (out) fs.writeSync(1, out + '\n');
     process.exit(0);
   } catch {
-    fs.writeSync(2, '🛡️ Privacy Sentinel could not check this for personal data, so it was stopped. Try again; if it keeps happening, contact the AI Champions team.\n');
+    fs.writeSync(2, "🛡️ Privacy Sentinel could not check this for personal data, so it was stopped. Try again; if it keeps happening, contact your respective team's AI Champion.\n");
     process.exit(2);
   }
 }

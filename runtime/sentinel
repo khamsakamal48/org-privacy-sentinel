@@ -47,5 +47,5 @@ if command -v node >/dev/null 2>&1 && [ -f "$dir/../dist/sentinel/node-cli.js" ]
   exec node "$dir/../dist/sentinel/node-cli.js"
 fi
 cat >/dev/null
-echo "Privacy Sentinel could not start on this computer, so this was stopped. Contact the AI Champions team." >&2
+echo "Privacy Sentinel could not start on this computer, so this was stopped. Contact your respective team's AI Champion." >&2
 exit 2
