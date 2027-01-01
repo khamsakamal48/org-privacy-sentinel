@@ -47,3 +47,10 @@ site/
 # Raw binaries are too big for GitHub; only the gzipped ones are committed
 runtime/sentinel-*
 !runtime/sentinel-*.gz
+
+# Private or local data: this repo is public, never commit these
+Team List.csv
+/tests/fixtures/*.xlsx
+*.PRIVATE-KEY-do-not-share*.csv
+*.safe.*
+.codegraph/
