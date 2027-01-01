@@ -24,36 +24,18 @@ function build() {
   }[sev];
   const src = r.source ?? {};
   const byType = Object.entries(r.summary?.byType ?? {});
-  const total = Number(r.summary?.total ?? 0);
-  const unchecked = byType.some(([k]) => /could not be checked/i.test(k));
-  const items = count(total, 'item', 'items');
-
-  const A = r.action === 'blocked'
-    ? {
-        tag: 'BLOCKED',
-        title: unchecked ? 'Blocked: the content could not be checked' : `Blocked: ${items} of personal data`,
-        text: unchecked
-          ? 'The plugin could not check this content (for example, a password-protected or damaged file), so it was stopped. The employee was told why.'
-          : 'The plugin stopped this and told the employee why.',
-        subject: unchecked ? 'Blocked: content could not be checked' : `Blocked: ${items}`,
-      }
-    : r.action === 'allowed-web-research'
-      ? {
-          tag: 'ALLOWED',
-          title: `Web research returned ${items} of contact data`,
-          text: 'Claude found these on a public web page, so they were allowed. You are being told because of the number found. Check that the page is not a donor list placed online.',
-          subject: `Allowed web research: ${items}`,
-        }
-      : {
-          tag: 'NOTICE ONLY',
-          title: `${count(total, 'item', 'items')} of personal or sensitive data detected`,
-          text: 'The employee was shown a notice. Their work was not blocked.',
-          subject: `Notice: ${items}`,
-        };
+  // Plain names for what was found; the type names come from the plugin.
+  const KINDS = [[/^email address$/i, 'email address', 'email addresses'], [/(phone|mobile) number$/i, 'phone number', 'phone numbers'], [/^street address$/i, 'street address', 'street addresses'], [/^credit card/i, 'card number', 'card numbers'], [/social security/i, 'ID number', 'ID numbers'], [/./, 'password or access key', 'passwords or access keys']];
+  const sums = KINDS.map(() => 0);
+  for (const [k, n] of byType) sums[KINDS.findIndex(([re]) => re.test(k))] += Number(n) || 0;
+  const join = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}` : l[0]) || (r.addressDataset ? 'a contact list' : 'personal data');
+  const kinds = KINDS.map(([, one, many], i) => ({ n: sums[i], one, many })).filter((k) => k.n > 0);
+  const amounts = join(kinds.map((k) => count(k.n, k.one, k.many)));
+  const names = join(kinds.map((k) => k.many));
+  const blocked = r.action === 'blocked';
 
   const how = src.type === 'prompt' ? 'Typed or pasted into a message'
     : src.type === 'file_access' ? (src.tool ? `File opened by Claude (${src.tool})` : 'File shared in a message')
-    : r.action === 'allowed-web-research' ? `Public web page (${src.tool ?? 'web'})`
     : src.tool ? `Result of ${src.tool}` : 'Already present in the conversation';
   const user = r.user ?? {};
   // The Claude account is shared by a team, so the Windows username names the person.
@@ -63,6 +45,10 @@ function build() {
   const person = named(user.osUser) || fromPath || 'Unnamed';
   const account = user.email || 'Unknown account';
   const who = `${person} (${account})`;
+  const lead = person === 'Unnamed' ? `An unnamed user (${account})` : person;
+  const A = blocked
+    ? { title: `Blocked: ${amounts}`, subject: `Blocked: ${lead} tried to share ${amounts} with Claude`, text: `tried to share ${names} with Claude. Privacy Sentinel, our data protection tool, blocked it.` }
+    : { title: `Not blocked: ${amounts}`, subject: `Not blocked: ${lead} shared ${amounts} with Claude`, text: `shared ${names} with Claude. Privacy Sentinel, our data protection tool, noticed it but did not block it.` };
   const file = src.filePath ? String(src.filePath) : '';
   const isUrl = /^https?:/i.test(file);
   const fileName = isUrl ? file : file.split(/[\\/]/).pop();
@@ -78,26 +64,25 @@ function build() {
   for (const s of r.samples ?? []) (samples[s.type] ??= []).push(s.masked);
   const cell = `${FONT}padding:10px 12px;border-bottom:1px solid #E4E7EC;font-size:14px;line-height:20px;color:#1D2433;`;
   const head = `${FONT}padding:9px 12px;font-size:13px;line-height:18px;font-weight:bold;color:#3A4354;background-color:#F4F6F9;`;
-  const found = unchecked ? '' : heading('What was found') +
+  const found = !byType.length ? '' : heading('What was found') +
     `<tr><td style="padding:0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">` +
     `<tr><td bgcolor="#F4F6F9" style="${head}">Type</td><td bgcolor="#F4F6F9" align="right" width="60" style="${head}">Count</td><td bgcolor="#F4F6F9" style="${head}">Masked examples</td></tr>` +
     byType.slice(0, 20).map(([k, n]) => `<tr><td valign="top" style="${cell}">${esc(k)}</td><td valign="top" align="right" style="${cell}font-weight:bold;color:${C.main};">${num(n)}</td>` +
       `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;word-break:break-all;">${(samples[k] ?? []).slice(0, 3).map(esc).join('<br>') || '-'}</td></tr>`).join('') +
     `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Real values are never sent. They stay on the employee's computer.</td></tr>`;
 
-  // Column, rows and shape let the reader check the file without seeing a value.
-  const places = unchecked || !Array.isArray(r.locations) ? [] : r.locations.slice(0, 10);
+  // Column and rows let the reader check the file without seeing a value.
+  const places = !Array.isArray(r.locations) ? [] : r.locations.slice(0, 10);
   const where = !places.length ? '' : heading('Where to look in the file') +
     `<tr><td style="padding:0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">` +
-    `<tr><td bgcolor="#F4F6F9" style="${head}">Column</td><td bgcolor="#F4F6F9" style="${head}">Rows</td><td bgcolor="#F4F6F9" style="${head}">Looks like</td></tr>` +
+    `<tr><td bgcolor="#F4F6F9" style="${head}">Column</td><td bgcolor="#F4F6F9" style="${head}">Rows</td></tr>` +
     places.map((l) => {
       const rows = (Array.isArray(l.rows) ? l.rows : []).slice(0, 5);
       const more = Number(l.cells) - rows.length;
       return `<tr><td valign="top" style="${cell}"><b>${esc(l.column)}</b>${l.columnName ? ': ' + esc(l.columnName) : ''}${l.table ? ` (sheet ${esc(l.table)})` : ''}<br><span style="font-size:12px;color:#5B6472;">${esc(l.type)}</span></td>` +
-        `<td valign="top" style="${cell}">${esc(rows.join(', '))}${more > 0 ? ` and ${l.atLeast ? 'at least ' : ''}${num(more)} more` : ''}</td>` +
-        `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;">${l.shape ? esc(l.shape) : '-'}</td></tr>`;
+        `<td valign="top" style="${cell}">${esc(rows.join(', '))}${more > 0 ? ` and ${l.atLeast ? 'at least ' : ''}${num(more)} more` : ''}</td></tr>`;
     }).join('') +
-    `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Each # is one digit. The same value can appear in several rows, so these numbers can be higher than the count above.</td></tr>`;
+    `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">The same value can appear in several rows, so these numbers can be higher than the count above.</td></tr>`;
 
   const notes = [];
   if (r.addressDataset) notes.push(`<b>Looks like a contact list.</b> The data has a column named "${esc(r.addressDataset.column)}" with about ${num(r.addressDataset.rows)} rows.`);
@@ -117,7 +102,7 @@ function build() {
       `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="${FONT}font-size:13px;line-height:18px;color:#FFFFFF;">Privacy Sentinel${r.org ? ' &middot; ' + esc(r.org) : ''}</td>` +
       `<td align="right"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#FFFFFF" style="${FONT}background-color:#FFFFFF;padding:4px 10px;font-size:12px;line-height:16px;font-weight:bold;color:${C.main};white-space:nowrap;">${C.label} SEVERITY</td></tr></table></td></tr></table>` +
       `<div style="${FONT}padding-top:14px;font-size:23px;line-height:30px;font-weight:bold;color:#FFFFFF;">${esc(A.title)}</div></td></tr>` +
-    `<tr><td bgcolor="${C.soft}" style="${FONT}background-color:${C.soft};padding:14px 32px;font-size:14px;line-height:21px;color:#1D2433;"><b style="color:${C.main};">${A.tag}.</b> ${A.text}</td></tr>` +
+    `<tr><td bgcolor="${C.soft}" style="${FONT}background-color:${C.soft};padding:14px 32px;font-size:14px;line-height:21px;color:#1D2433;"><b>${esc(lead)}</b> ${A.text} The details are below.</td></tr>` +
     `<tr><td style="padding:14px 32px 0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">` +
       row('Windows user', esc(person) + (!named(user.osUser) && fromPath ? ' (from the file path)' : ''), { strong: true }) +
       row('Claude account', esc(account), { strong: true }) +
@@ -132,9 +117,14 @@ function build() {
     `<tr><td style="${FONT}padding:26px 32px 24px 32px;font-size:12px;line-height:18px;color:#5B6472;">Event ID ${esc(r.eventId)}<br>Plugin version ${esc(r.pluginVersion)}</td></tr>` +
     `</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>`;
 
-  const subject = `[AI Champions · ${C.label}] ${A.subject}, ${who}`.replace(/[\r\n\t]+/g, ' ').slice(0, 200);
+  const subject = A.subject.replace(/[\r\n\t]+/g, ' ').slice(0, 200);
   return { subject, html };
 }
+
+// Logged and counted in the report, but not emailed: contacts on public web pages, and
+// blocked files nobody could look inside.
+const types = Object.keys(r.summary?.byType ?? {});
+if (r.action === 'allowed-web-research' || (types.length && types.every((k) => /could not be checked/i.test(k)))) return [];
 
 let out;
 try {
@@ -142,8 +132,8 @@ try {
 } catch (e) {
   // A layout problem must never cost an alert: fall back to the bare facts.
   out = {
-    subject: '[AI Champions] Privacy Sentinel alert',
-    html: `<p>Privacy Sentinel alert. The formatted version could not be built.</p><pre style="white-space:pre-wrap;">${esc(JSON.stringify({ action: r.action, severity: r.severity, user: r.user, timestamp: r.timestamp, source: r.source, summary: r.summary, eventId: r.eventId })).slice(0, 4000)}</pre>`,
+    subject: 'Privacy Sentinel: someone may have shared personal data with Claude',
+    html: `<p>Privacy Sentinel, our data protection tool, sent an alert about personal data shared with Claude. The formatted version could not be built, so the raw details are below.</p><pre style="white-space:pre-wrap;">${esc(JSON.stringify({ action: r.action, severity: r.severity, user: r.user, timestamp: r.timestamp, source: r.source, summary: r.summary, eventId: r.eventId })).slice(0, 4000)}</pre>`,
   };
 }
 return [{ json: out }];

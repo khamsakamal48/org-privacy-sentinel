@@ -111,8 +111,12 @@ const outcome = !incidents.length ? '' : statuses.size === 1 && statuses.has('Bl
 const quiet = new Set([...teams.values()].map((t) => t.team).filter((t) => !byTeam.some((b) => b.first.team === t))).size;
 const showManager = byTeam.some((t) => t.first.manager);
 
+// An account missing from the team list is not a team, so it is counted apart.
+const knownTeams = byTeam.filter((t) => t.first.team !== 'Unmatched account').length;
+const strays = new Set(incidents.filter((i) => i.team === 'Unmatched account').map((i) => i.email)).size;
+const groups = [knownTeams && plural(knownTeams, 'team'), strays && `${plural(strays, 'account')} not on the team list`].filter(Boolean).join(' and ');
 const headline = incidents.length
-  ? `${plural(incidents.length, 'incident')} across ${plural(byTeam.length, 'team')}, ${high ? `${num(high)} of them high severity` : 'none high severity'}`
+  ? `${plural(incidents.length, 'incident')} across ${groups}, ${high ? `${num(high)} of them high severity` : 'none high severity'}`
   : 'No incidents in this period';
 const change = `The previous ${plural(Math.round((end - start) / DAY), 'day')} had ${num(before)}.`;
 
@@ -129,13 +133,25 @@ const p = (t, top = 0) => `<div style="${FONT}padding-top:${top}px;font-size:14p
 const small = (t) => `<div style="${FONT}padding-top:10px;font-size:12px;line-height:18px;color:#5B6472;">${t}</div>`;
 const h2 = (t) => `<div style="${FONT}padding:24px 0 8px 0;font-size:16px;line-height:22px;font-weight:bold;color:#1D2433;">${t}</div>`;
 const header = (title, side = 32) => `<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#1F3A5F" style="${FONT}background-color:#1F3A5F;padding:22px ${side}px;color:#FFFFFF;"><div style="font-size:13px;line-height:18px;color:#FFFFFF;">Privacy Sentinel &middot; IITB ACR</div><div style="padding-top:8px;font-size:22px;line-height:28px;font-weight:bold;color:#FFFFFF;">${title}</div><div style="padding-top:4px;font-size:14px;line-height:20px;color:#FFFFFF;">${period}</div></td></tr></table>`;
-const notCounted = [web && `${plural(web, 'public web research alert')} (allowed)`, unchecked && `${plural(unchecked, 'alert')} for files that could not be checked (blocked)`].filter(Boolean).join(' and ');
+const notCounted = [web && `${plural(web, 'time')} Claude found many contacts on a public web page (allowed)`, unchecked && `${plural(unchecked, 'file or message', 'files or messages')} that could not be checked (blocked)`].filter(Boolean).join(' and ');
 
 // ---- Email ----
+// Opening lines for a reader who has never seen this report.
+const span = isoDay(start) === isoDay(end - 1) ? `On ${niceDay(start)}` : `Between ${niceDay(start)} and ${niceDay(end - 1)}`;
+const seen = (kind) => incidents.some((i) => countOf(i.types, kind));
+const shared = [seen(/e-?mail/i) && 'email addresses', seen(/phone|mobile/i) && 'phone numbers'].filter(Boolean).join(' and ') || 'personal data';
+const TOOL = 'Privacy Sentinel, our data protection tool,';
+const result = statuses.size === 1 && statuses.has('Blocked') ? `${TOOL} <b>blocked every attempt</b>.`
+  : !statuses.has('Blocked') && !statuses.has('Not recorded') ? `${TOOL} noticed this but <b>did not block it</b>.`
+  : statuses.has('Notice only') ? `${TOOL} blocked some of this, but <b>not all of it</b>.`
+  : `${TOOL} noticed this, but <b>whether every attempt was blocked was not recorded</b>.`;
+const intro = incidents.length
+  ? `${span}, <b>${groups}</b> ${statuses.has('Notice only') ? 'shared or tried to share' : 'tried to share'} ${shared} with Claude. ${result} The summary is below, and the attached PDF has the details.`
+  : `${span}, ${TOOL} found no attempts to share email addresses or phone numbers with Claude.`;
 const attention = [];
 if (repeat) attention.push(`<b>${plural(repeat, 'person', 'people')} had more than one incident.</b> The PDF names them.`);
 if (byTeam.some((t) => t.first.team === 'Unmatched account')) attention.push('<b>Some incidents came from an account that is not on the team list.</b>');
-if (statuses.has('Notice only')) attention.push('<b>Some incidents were not blocked.</b> Those computers may be running the older plugin.');
+if (statuses.has('Notice only')) attention.push('<b>Some incidents were not blocked.</b> Either the data was something the tool only reports, such as street addresses, or the computer has an older version of the tool.');
 const teamTable = table(['Team', 'Incidents', 'High', 'People', 'Emails blocked', 'Phones blocked', 'Highest severity', ...(showManager ? ['Manager'] : [])],
   byTeam.map((t) => [esc(t.first.team), `<b>${num(t.list.length)}</b>`, num(t.high), num(t.people), num(t.emails), num(t.phones), sev(t.top), ...(showManager ? [esc(t.first.manager) || '-'] : [])]));
 // Email only: four narrow columns fit a phone without phone-only styles, which Outlook can drop when a draft is edited or forwarded.
@@ -147,7 +163,7 @@ const emailTeamTable = `<table width="100%" cellpadding="0" cellspacing="0" bord
 const emailHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="format-detection" content="telephone=no"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"></head><body bgcolor="#EEF1F5" style="margin:0;padding:0;background-color:#EEF1F5;">` +
   `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#EEF1F5" style="background-color:#EEF1F5;"><tr><td align="center" style="padding:24px 8px;"><!--[if mso]><table role="presentation" align="center" width="680" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->` +
   `<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF" style="max-width:680px;margin:0 auto;background-color:#FFFFFF;"><tr><td align="left">${header('Donor data incidents in Claude', 20)}${banner(20)}</td></tr><tr><td align="left" style="padding:22px 20px 28px 20px;">` +
-  p(`<b>${headline}.</b>${outcome} ${change}`) + `<div style="padding-top:20px;">${stats(2)}</div>` +
+  p(intro) + p(`<b>${headline.replace(` across ${groups}`, '')}.</b> ${change}`, 12) + `<div style="padding-top:20px;">${stats(2)}</div>` +
   (incidents.length ? h2('Incidents by team') + emailTeamTable + (quiet ? small(`${plural(quiet, 'other team')} had no incidents.`) : '') : '') +
   (attention.length ? h2('Needs attention') + attention.map((a) => p(a, 4)).join('') : '') +
   p(incidents.length ? 'The attached PDF lists the people and incidents. Please check an incident with the person before acting on it, because false alarms happen.' : 'The attached PDF has the same summary for your records.', 22) +
@@ -155,6 +171,16 @@ const emailHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><m
 
 // ---- PDF ----
 const MAX = 200;
+const guide = [
+  ['What this report shows', 'Times when someone tried to share personal data, mainly email addresses and phone numbers, with Claude.'],
+  ['Incident', 'One person sharing one file on one day. If they try the same file three times that day, it is still one incident. Text typed or pasted in the same project folder on the same day also counts as one.'],
+  ['Attempts', 'How many times they tried. In the example above, 3.'],
+  ['Emails and phones blocked', 'How many were stopped. Repeat tries are not added up. If the same contact is in two different files, it is counted twice.'],
+  ['Severity', 'How serious it is, based mainly on how much was found. High usually means 20 or more items, or a contact list.'],
+  ['Names', 'The name is the Windows sign-in name, and the team comes from the Claude account used. Someone else may have been using the computer, and the tool can make mistakes, so please speak to the person first.'],
+  ...(notCounted ? [['Left out of the numbers', `${notCounted}.`]] : []),
+];
+const guideBox = `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;page-break-inside:avoid;"><tr><td bgcolor="#F4F6F9" style="${FONT}background-color:#F4F6F9;border-left:4px solid #1F3A5F;padding:16px 20px 18px 20px;"><div style="font-size:16px;line-height:22px;font-weight:bold;color:#1D2433;">How to read this report</div>${guide.map(([t, d]) => p(`<b>${t}:</b> ${d}`, 8)).join('')}</td></tr></table>`;
 const found = (i) => Object.entries(i.types).map(([k, n]) => `${esc(k)}: ${num(n)}`).join('<br>') || '-';
 const pdfHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Donor data incidents</title><style>@page{size:A4 landscape;margin:12mm;}tr{page-break-inside:avoid;}</style></head><body style="margin:0;background-color:#FFFFFF;">${header('Donor data incidents in Claude: details')}${banner()}` +
   `<div style="padding:20px 32px;">` + p(`<b>${headline}.</b>${outcome} ${change}`) + `<div style="padding-top:16px;">${stats(6)}</div>` +
@@ -162,11 +188,7 @@ const pdfHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><tit
     h2('People') + table(['Windows user', 'Team', 'Claude account', 'Computer', 'Incidents', 'High', 'Highest severity'], byPerson.map((g) => [`<b>${esc(g.first.person)}</b>`, esc(g.first.team), esc(g.first.email) || '-', esc([...new Set(g.list.flatMap((i) => [...i.hosts]))].join(', ')) || '-', num(g.list.length), num(g.high), sev(g.top)])) +
     h2('Incidents') + table(['First seen (IST)', 'Windows user', 'Team', 'What was shared', 'What was found', 'Attempts', 'Severity', 'Outcome'], incidents.slice(0, MAX).map((i) => [niceTime(i.at), `<b>${esc(i.person)}</b>`, esc(i.team), i.file ? esc(i.file) : 'Typed, pasted or read as text', found(i), num(i.attempts), sev(i.severity), [...i.statuses].join(', ')])) +
     (incidents.length > MAX ? small(`Showing the ${MAX} most severe of ${num(incidents.length)} incidents.`) : '') : '') +
-  h2('How to read this') +
-  p('One incident is the same person, the same file and the same day. For typed or pasted text, it is the same person, folder and day. Attempts counts the alerts in that incident.') +
-  p('Emails and phones blocked count only alerts recorded as blocked. Within one incident, the largest attempt is used, so retries are not added up. The same contact in two files counts twice.', 6) +
-  p('The team comes from the shared Claude account. The name is the Windows sign-in name, so confirm who was using the computer before acting. False alarms happen.', 6) +
-  (notCounted ? p(`Not counted as incidents: ${notCounted}.`, 6) : '') + `</div></body></html>`;
+  guideBox + `</div></body></html>`;
 
 const tag = sample ? 'SAMPLE - ' : '';
 const fileBase = `${sample ? 'SAMPLE ' : ''}Donor data incidents ${isoDay(start)} to ${isoDay(end - 1)}`;

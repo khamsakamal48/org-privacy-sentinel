@@ -32,9 +32,13 @@ need(run(live, [alert({ user_email: 'x@example.com' })]).emailHtml.includes('Unm
 need(run(live, [alert({ os_user: '' })]).pdf.includes('<b>asha</b>'), 'name comes from the path when the username is missing');
 need(run(live, [alert({ os_user: '', file_path: '' })]).pdf.includes('<b>Unnamed</b>'), 'otherwise Unnamed');
 need(count([alert({ os_user: '', file_path: '', hostname: 'A' }), alert({ os_user: '', file_path: '', hostname: 'B' })]) === 2, 'unnamed people on two computers stay apart');
-need(run(live, [alert()]).emailHtml.includes('All were blocked'), 'all blocked is stated');
-need(!run(live, [alert({ action: '' })]).emailHtml.includes('All were blocked'), 'an unrecorded outcome is never called blocked');
-need(/Some were not blocked/.test(run(live, [alert({ action: 'notice' }), alert({ os_user: 'z' })]).emailHtml), 'notice-only is stated');
+need(run(live, [alert()]).emailHtml.includes('Between 25 Dec 2026 and 31 Dec 2026, <b>1 team</b> tried to share email addresses with Claude. Privacy Sentinel, our data protection tool, <b>blocked every attempt</b>.'), 'the email opens by saying what it is about');
+need(run({ ...live, 'From date': '2026-12-30', 'To date': '2026-12-30' }, [alert()]).emailHtml.includes('On 30 Dec 2026, '), 'a one-day report says On');
+need(/<b>1 team and 1 account not on the team list<\/b>/.test(run(live, [alert(), alert({ user_email: 'x@example.com' })]).emailHtml), 'an unknown account is not called a team');
+need(/noticed this but <b>did not block it/.test(run(live, [alert({ action: 'notice' })]).emailHtml), 'nothing blocked is stated');
+need(run(live, [alert()]).pdf.includes('All were blocked'), 'the PDF states all blocked');
+need(!/All were blocked|blocked every/.test(run(live, [alert({ action: '' })]).emailHtml), 'an unrecorded outcome is never called blocked');
+need(/<b>not all of it<\/b>/.test(run(live, [alert({ action: 'notice' }), alert({ os_user: 'z' })]).emailHtml), 'notice-only is stated');
 {
   const r = run(live, [alert()]);
   need(!r.emailHtml.includes('asha'), 'the email must not name people');
@@ -61,6 +65,7 @@ need(/Some were not blocked/.test(run(live, [alert({ action: 'notice' }), alert(
   need(shown([big({ action: 'allowed-web-research' })], E) === '0|0', 'web research is not counted');
   need(/Team A<\/b>.*?>1,500<\/td>.*?>1,000<\/td>/.test(run(live, [big()]).emailHtml), 'the team table shows both counts');
 }
+need(/found no attempts to share/.test(run(live, [{}]).emailHtml), 'a quiet period is explained');
 need(count([], live) === 0 && /No incidents/.test(run(live, [{}]).emailHtml), 'an empty log gives a clean report');
 let threw = false; try { run({ ...live, 'From date': '2027-01-05' }); } catch { threw = true; }
 need(threw, 'reversed dates are refused');
@@ -69,6 +74,8 @@ const s = run({});
 need(/^SAMPLE - /.test(s.subject) && s.emailHtml.includes('SAMPLE DATA') && s.pdf.includes('SAMPLE DATA'), 'sample runs are labelled everywhere');
 need(s.teams === 4 && ['Donor Team', 'Giving Team', 'Design Team'].every((t) => s.emailHtml.includes(t)), 'the sample brings its own made-up teams');
 need(s.incidents === 7, `sample should have 7 incidents, got ${s.incidents}`);
+need(/<td bgcolor="#F4F6F9"[^>]*><div[^>]*>How to read this report/.test(s.pdf), 'the guide sits in its own grey box');
+need(!/AI assistant/.test(s.emailHtml + s.pdf), 'old wording');
 for (const [n, h] of Object.entries({ email: s.emailHtml, pdf: s.pdf })) {
   const v = h.replace(/<!--.*?-->/g, '');
   need(!/undefined|NaN|\[object/.test(v), `${n}: shows an empty value`);
