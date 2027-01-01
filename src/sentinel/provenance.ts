@@ -12,6 +12,8 @@ import { getCacheDir } from '../hook/setup.js';
 import { Contact } from './contacts.js';
 
 export const WEB_TOOLS = new Set(['WebSearch', 'WebFetch']);
+/** Tools that print what a command wrote. The files it opens are checked in full before it runs. */
+export const isCommandTool = (name: string): boolean => /(?:^|__)(?:bash|powershell|bashoutput|taskoutput)$/i.test(name);
 /** Tools whose content is written by Claude, from data that already passed the checks. */
 export const AUTHORING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'TodoWrite', 'ToolSearch']);
 

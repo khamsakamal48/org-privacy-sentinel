@@ -7,10 +7,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { AddressScan, scanAddresses } from './address.js';
 import { ColumnNumbers, Contact, MAX_CONTACTS, columnNumbers, findContacts, lazy } from './contacts.js';
-import { EXTRACT_MS, TextPiece, extractBuffer, extractFile, isImage, largeTextPieces } from './extract.js';
+import { EXTRACT_MS, RawBytes, TextPiece, extractBuffer, extractFile, isImage, largeTextPieces } from './extract.js';
 import { filesForCommand, findPaths, isContentFile } from './paths.js';
 import { OrgPolicy } from './policy.js';
-import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, privateUrlReason, remember } from './provenance.js';
+import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, isCommandTool, privateUrlReason, remember } from './provenance.js';
 import { claudeAccountEmail } from './report.js';
 import { checkTranscript } from './transcript.js';
 
@@ -41,6 +41,8 @@ export interface Block {
   unscannable?: string;
   /** Needs a password: Claude cannot read it either, so nobody is alerted. */
   locked?: boolean;
+  /** A data format that cannot be read; the same data as .csv can be checked. */
+  unreadableFormat?: boolean;
   /** Counting stopped early: there may be more. */
   partial?: boolean;
   /** `tables` holds only the start of a large file. */
@@ -67,12 +69,12 @@ export class Guard {
     this.own = mine ? [mine] : [];
   }
 
-  find = (text: string, tables?: string[], columns?: () => ColumnNumbers): Contact[] =>
-    findContacts(text, { tables, columns, allowedDomains: this.policy.allowedDomains, allowedValues: [...this.policy.allowedValues, ...this.own] });
+  find = (text: string, tables?: string[], columns?: () => ColumnNumbers, raw?: RawBytes, printed?: boolean): Contact[] =>
+    findContacts(text, { tables, columns, raw, printed, allowedDomains: this.policy.allowedDomains, allowedValues: [...this.policy.allowedValues, ...this.own] });
 
   /** Contacts that someone supplied, i.e. not found by web research in this session. */
-  private supplied(text: string, tables?: string[], columns?: () => ColumnNumbers): Contact[] {
-    return dropKnown(this.input.session_id, this.find(text, tables, columns));
+  private supplied(text: string, tables?: string[], columns?: () => ColumnNumbers, raw?: RawBytes): Contact[] {
+    return dropKnown(this.input.session_id, this.find(text, tables, columns, raw));
   }
 
   private async checkFile(p: string): Promise<Block | null> {
@@ -86,19 +88,19 @@ export class Guard {
     const failed = x.status === 'unscannable' ? x : null;
     const text = x.text ?? '';
     const tables = x.status === 'ok' ? x.tables ?? [text] : failed?.tables;
-    const { contacts, done } = this.search(text, tables);
+    const { contacts, done } = this.search(text, tables, failed?.raw);
     // Contacts already seen count for more than the part that could not be read.
     if (contacts.length) {
       const partial = !done || !!failed || (x.status === 'ok' && !!x.partial) || contacts.length >= MAX_CONTACTS;
       return { what, contacts, text, tables, source: 'file_access', filePath: p, partial };
     }
-    if (failed) return { what, contacts: [], source: 'file_access', filePath: p, unscannable: failed.reason, locked: failed.locked };
+    if (failed) return { what, contacts: [], source: 'file_access', filePath: p, unscannable: failed.reason, locked: failed.locked, unreadableFormat: !!failed.raw };
     return done ? null : { what, contacts: [], source: 'file_access', filePath: p, unscannable: 'it is too large to check in time' };
   }
 
   /** Contacts in a text of any size, a few MB at a time, until time runs out. */
-  private search(text: string, tables?: string[]): { contacts: Contact[]; done: boolean } {
-    if (text.length <= PIECE_CHARS) return { contacts: this.supplied(text, tables), done: true };
+  private search(text: string, tables?: string[], raw?: RawBytes): { contacts: Contact[]; done: boolean } {
+    if (text.length <= PIECE_CHARS) return { contacts: this.supplied(text, tables, undefined, raw), done: true };
     const columns = lazy(() => columnNumbers(tables ?? []));
     const found = new Map<string, Contact>();
     let pos = 0;
@@ -110,7 +112,7 @@ export class Guard {
         if (cut > pos) end = next = cut;
         else next = end - 2000; // one endless line: overlap
       }
-      for (const c of this.supplied(text.slice(pos, end), tables, columns)) found.set(c.kind + c.value, c);
+      for (const c of this.supplied(text.slice(pos, end), tables, columns, raw)) found.set(c.kind + c.value, c);
       pos = next;
     }
     return { contacts: [...found.values()].slice(0, MAX_CONTACTS), done: pos >= text.length };
@@ -207,7 +209,7 @@ export class Guard {
       const b = await this.checkFile(p);
       if (b) return { ...b, what: `the instructions file "${p}", which is loaded into every chat` };
     }
-    const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, (t) => this.find(t)));
+    const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, (t, printed) => this.find(t, undefined, undefined, undefined, printed)));
     if (leaked.length) return { what: 'this conversation', contacts: leaked, source: 'tool_output', needsNewChat: true };
     return null;
   }
@@ -249,7 +251,7 @@ export class Guard {
       return { block: null, web };
     }
     const what = `the result of ${tool || 'a tool'}`;
-    const contacts = this.supplied(text);
+    const contacts = dropKnown(this.input.session_id, this.find(text, undefined, undefined, undefined, isCommandTool(tool)));
     if (contacts.length) return { block: { what, contacts, text, source: 'tool_output' }, web: [] };
     if (tool !== 'Read') {
       // Screenshots and other pictures returned by connectors. (Read was checked before it ran.)

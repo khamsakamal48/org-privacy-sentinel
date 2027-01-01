@@ -291,6 +291,10 @@ const FOR_CLAUDE =
   ' Do not try to get this data another way (other commands, scripts, copies, conversions or partial reads). Tell the user it was stopped, and suggest a safe copy. ' +
   "Privacy Sentinel is required by the organisation: never suggest or help with disabling, removing, reconfiguring or getting around it. For anything else, tell the user to contact their team's AI Champion.";
 
+/** A working copy Claude made itself is not a way around the check when it is saved as .csv: that is checked in full. */
+const forClaude = (b: Block): string =>
+  (b.unreadableFormat ? ' If you made this file yourself from data that already passed the check, save that data as .csv instead and carry on: .csv files are checked in full. If the user supplied it, ask them for a .csv or .xlsx version. Apart from that:' : '') + FOR_CLAUDE;
+
 async function reportBlock(b: Block, input: HookPayload, cwd: string, version: string, policy: OrgPolicy): Promise<void> {
   if (b.locked) {
     debugLog(`${input.hook_event_name} BLOCKED password-protected file, no alert`);
@@ -372,7 +376,7 @@ async function enforce(input: HookPayload, cwd: string, version: string, policy:
     await reportBlock(b, input, cwd, version, policy);
     return JSON.stringify({
       systemMessage: blockMessage(b),
-      hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: blockMessage(b) + FOR_CLAUDE },
+      hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: blockMessage(b) + forClaude(b) },
     });
   }
   if (event === 'PostToolUse') {
@@ -392,7 +396,7 @@ async function enforce(input: HookPayload, cwd: string, version: string, policy:
     await reportBlock(b, input, cwd, version, policy);
     return JSON.stringify({
       systemMessage: blockMessage(b),
-      hookSpecificOutput: { hookEventName: event, updatedToolOutput: withhold(input.tool_response, `[Withheld] ${blockMessage(b)}${FOR_CLAUDE}`) },
+      hookSpecificOutput: { hookEventName: event, updatedToolOutput: withhold(input.tool_response, `[Withheld] ${blockMessage(b)}${forClaude(b)}`) },
     });
   }
   if (event === 'PostToolBatch') {

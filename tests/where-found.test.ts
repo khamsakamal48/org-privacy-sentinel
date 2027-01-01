@@ -54,6 +54,36 @@ describe('amounts and order numbers are not phones', () => {
   });
 });
 
+describe('formats that cannot be read: amounts in the raw bytes are not phones', () => {
+  const raw = (t: string) => findContacts(t, { raw: 'plain' }).map((c) => c.value);
+  // Alone, and run together the way newer pandas stores text cells.
+  test.each(['64102.56410', '641.0256410', '987.650.1234', '12.0064102.564125.5', '5.0044207946.0958'])('ignores %s', (t) => expect(raw(t)).toEqual([]));
+  test.each(['9876501234', '98765 01234', '987-650-1234', '+91 98765.01234', 'mob: 98765.01234', '9876501234.0'])('still reports %s', (t) => expect(raw(t)).toEqual(['9876501234']));
+  test('the same number in readable text is still a phone', () => expect(phones('64102.56410')).toEqual(['6410256410']));
+  const pickle = (cell: string) => Buffer.concat([Buffer.from([0x80, 5, 0x95, 0, 0, 0, 0]), Buffer.from([0x8c, cell.length]), Buffer.from(cell), Buffer.from([0x94, 0x2e])]);
+  test('a pickle stays blocked either way, and is marked as raw', async () => {
+    for (const cell of ['64102.56410', '9876501234']) expect(await extractBuffer(pickle(cell), 'pkl')).toMatchObject({ status: 'unscannable', raw: 'plain' });
+  });
+  test('compressed bytes: digits mean nothing, an email is still reported', async () => {
+    const r = await extractBuffer(Buffer.from('PAR1\0$9876501234\0asha.k@donormail.in\0'), 'parquet');
+    expect(r).toMatchObject({ status: 'unscannable', raw: 'packed' });
+    expect(findContacts(r.text!, { raw: 'packed' }).map((c) => c.kind)).toEqual(['email']);
+  });
+  test('an unknown binary is not marked: it is only blocked when something is found', async () => {
+    expect(await extractBuffer(pickle('64102.56410'), 'bin')).not.toHaveProperty('raw');
+  });
+});
+
+describe('numbers side by side in command output', () => {
+  const printed = (t: string) => findContacts(t, { printed: true }).map((c) => c.value);
+  test.each(['0  61234  98765.50', '61234 98765.5', '12  6123   456789  2020', '61234\t54321', '2024 6123 456789', '612  345  6789', '0.001234 5678901', '61234 -98765.5'])('columns: %s', (t) => expect(printed(t)).toEqual([]));
+  test.each([
+    '98765 01234', '0  Asha  98765 01234  5000', '61234  98765 01234', '91  98765 01234', '61234  9876501234', '9876501234  500.5', '9876501234.0', '987 650 1234',
+    '+91 98765  01234', 'mobile: 98765  01234', '61234  98765  9876501234',
+  ])('still a phone: %s', (t) => expect(printed(t)).toContain('9876501234'));
+  test.each(['61234  98765.50', '61234\t54321'])('outside command output nothing changes: %s', (t) => expect(phones(t)).toHaveLength(1));
+});
+
 describe('address words in unrelated columns', () => {
   const head = 'Gift ID,Name,Campaign Description,Gift Date\n';
   test('not an address', () => expect(scanAddresses(`${head}G1,Asha Lane,Hostel Street Fund,12-3-2020`).findings).toHaveLength(0));

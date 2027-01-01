@@ -4,7 +4,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const code = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'n8n', 'alert-email.js'), 'utf-8');
-export const render = (body) => new Function('$input', code)({ first: () => ({ json: { body } }) })[0]?.json;
+const TEAMS = [{ email: 'Team@example.com ', team: 'IT & Operations' }, { email: 'asha.rao@example.com', team: 'Asha Rao' }, { email: 'giving@example.com', team: 'Giving Team' }, { email: '', team: 'No account' }];
+/** `teams`: rows of the team table, or null when reading it failed. */
+export const render = (body, teams = TEAMS) => new Function('$', code)((node) => {
+  if (node === 'Sentinel Webhook') return { first: () => ({ json: { body } }) };
+  if (node === 'Get Team Managers' && teams) return { all: () => teams.map((json) => ({ json })) };
+  throw new Error(`no data from ${node}`);
+})[0]?.json;
 
 const base = (o) => ({
   schema: 'org-privacy-sentinel/v1', eventId: '3b1f6c1e-0000-4000-8000-000000000001', timestamp: new Date().toISOString(), org: 'IITB ACR', severity: 'medium', pluginVersion: '0.2.0',
@@ -29,6 +35,8 @@ export const samples = {
   'name-from-path': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'PC-1' }, source: { ...file, filePath: 'C:\\Users\\asha.k\\Desktop\\list.csv' } }),
   'online-chat': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'vm', platform: 'linux' }, source: { ...file, tool: null, filePath: '/mnt/user-data/uploads/list.xlsx' } }),
   'online-chat-no-account': base({ user: { email: null, osUser: 'unknown', hostname: 'vm', platform: 'linux' } }),
+  'online-chat-phones': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'vm', platform: 'linux' }, summary: { total: 2, byType: { 'Phone Number': 2 } } }),
+  'online-chat-emails': base({ user: { email: 'team@example.com', osUser: 'unknown', hostname: 'vm', platform: 'linux' }, summary: { total: 5, byType: { 'Email Address': 5 } } }),
   unnamed: base({ user: { email: 'team@example.com', osUser: '', hostname: 'PC-1' }, source: { ...file, filePath: 'D:\\list.csv' } }),
   empty: {},
 };
@@ -48,7 +56,7 @@ for (const [name, body] of Object.entries(samples)) {
   const visible = html.replace(/<!--.*?-->/g, '');
   for (const t of ['table', 'tr', 'td']) need((visible.match(new RegExp(`<${t}[ >]`, 'g')) ?? []).length === (visible.match(new RegExp(`</${t}>`, 'g')) ?? []).length, `unbalanced <${t}>`);
   need(!/display:\s*(?:flex|grid)|position:|background-image|<style|border-radius/i.test(html), 'uses CSS that classic Outlook ignores');
-  need(!/AI Champions|AI assistant|Looks like<|shape/.test(subject + html), 'old wording');
+  need(!/AI Champions|AI assistant|Looks like<|shape|someone/i.test(subject + html), 'old wording');
   need(/<b>[^<]+<\/b> (tried to share|shared) .* with Claude\. Privacy Sentinel, our data protection tool, (blocked it|noticed it but did not block it)\. The details are below\./.test(html), 'no opening line');
   need((body.action === 'blocked') === subject.startsWith('Blocked: '), 'the subject must say blocked only when it was');
   need(html.length < 90_000, 'over the size where Gmail clips');
@@ -63,14 +71,26 @@ expectSubject('street-address-only', 'Not blocked: testuser shared 3 street addr
 expectSubject('access-key', 'Not blocked: testuser shared 1 password or access key with Claude');
 expectSubject('dataset-only', 'Not blocked: testuser shared a contact list with Claude');
 expectSubject('name-from-path', 'Blocked: asha.k tried to share 1 email address and 1 phone number with Claude');
-expectSubject('online-chat', 'Blocked: Someone (team@example.com) tried to share 1 email address and 1 phone number with Claude');
-expectSubject('online-chat-no-account', 'Blocked: Someone (Claude Chat or Cowork) tried to share 1 email address and 1 phone number with Claude');
+expectSubject('online-chat', 'Blocked: IT & Operations team (team@example.com) tried to share 1 email address and 1 phone number with Claude');
+expectSubject('online-chat-phones', 'Blocked: IT & Operations team (team@example.com) tried to share 2 phone numbers with Claude');
+expectSubject('online-chat-emails', 'Blocked: IT & Operations team (team@example.com) tried to share 5 email addresses with Claude');
+expectSubject('online-chat-no-account', 'Blocked: A Claude Chat or Cowork user tried to share 1 email address and 1 phone number with Claude');
 const chat = render(samples['online-chat']).html;
-for (const t of ['Someone (name not visible in Claude Chat or Cowork)', 'Who was it?', 'IITB DRF']) if (!chat.includes(t)) problems.push(`online chat: missing ${t}`);
+for (const t of ['<b>IT &amp; Operations team (team@example.com)</b> tried to share', '>Team</td>', '>IT &amp; Operations</td>', '<i>Not visible in Claude Chat, Cowork or Code on the web</i>', 'Who was it?', 'IITB DRF']) if (!chat.includes(t)) problems.push(`online chat: missing ${t}`);
 if (/>vm<|IITB ACR|employee's computer/.test(chat)) problems.push('online chat: shows the temporary computer, the old name or a wrong privacy line');
 const laptop = render(samples['blocked-file-high']).html;
 if (/Who was it|not visible/.test(laptop) || !laptop.includes('IITB DRF')) problems.push('laptop alert: chat note shown, or old name');
-expectSubject('unnamed', 'Blocked: Someone (team@example.com) tried to share 1 email address and 1 phone number with Claude');
+expectSubject('unnamed', 'Blocked: IT & Operations team (team@example.com) tried to share 1 email address and 1 phone number with Claude');
+const from = (email) => base({ user: { email, osUser: 'unknown', hostname: 'vm', platform: 'linux' } });
+const said = (what, body, teams, want) => { const got = render(body, teams).subject; if (!got.startsWith(`Blocked: ${want} tried`)) problems.push(`${what}: subject is "${got}"`); };
+said('personal account', from('asha.rao@example.com'), undefined, 'Asha Rao (asha.rao@example.com)');
+if (!/>Account holder</.test(render(from('asha.rao@example.com')).html)) problems.push('personal account: called a team');
+said('name already ends in team', from('giving@example.com'), undefined, 'Giving Team (giving@example.com)');
+said('account not in the table', from('new@example.com'), undefined, 'new@example.com');
+for (const t of [null, [], [{}], [{ error: 'table not found' }]]) said('team table unavailable', from('team@example.com'), t, 'team@example.com');
+said('no account', from(null), undefined, 'A Claude Chat or Cowork user');
+const onLaptop = render(base({ user: { email: 'team@example.com', osUser: 'testuser', hostname: 'PC-1', platform: 'win32' } }));
+if (!onLaptop.subject.startsWith('Blocked: testuser tried') || !onLaptop.html.includes('>IT &amp; Operations</td>')) problems.push('laptop: the Windows name must lead, with the team below');
 const placesHtml = render(samples['blocked-file-places']).html;
 for (const t of ['Where to look in the file', '53, 383, 533, 808, 833 and 317 more', '(sheet 2)']) if (!placesHtml.includes(t)) problems.push(`places: missing ${t}`);
 if (placesHtml.includes('###')) problems.push('places: still shows the removed column');

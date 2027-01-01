@@ -11,6 +11,7 @@ An org-wide privacy guardrail for **Claude Code** (CLI and the Claude Desktop Co
 | Password-protected files | Anywhere | **Blocked**, not reported (Claude can't read them either) |
 
 - **File types read:** text, CSV, JSON, HTML, Excel, Word, PowerPoint, OpenDocument, PDF (including scans), ZIP, GZIP, and PNG, JPEG, WebP, GIF and TIFF images. The type is detected from the content, so renaming a file changes nothing.
+- **Working copies:** Claude is told to save its own copies of data as `.csv` or `.xlsx`. Pickle, Parquet and similar formats cannot be checked, so they are always stopped. Amounts inside them are not reported as phone numbers.
 - **Safe copy:** type `safe copy "C:\\path\\donors.xlsx"` in the chat. It is handled on the laptop and never reaches Claude. Emails and phones become codes (`EMAIL_0001`). **Names and postal addresses stay in.** The code list is saved next to it as `*.PRIVATE-KEY-do-not-share.csv`.
 - **n8n only receives masked reports.** The decision is made on the laptop, so if n8n is down, clean chats continue, donor data is still blocked, and reports are queued.
 - **If the checker itself breaks, the message is blocked.**

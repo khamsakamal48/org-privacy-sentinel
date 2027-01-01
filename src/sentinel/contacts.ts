@@ -12,6 +12,7 @@ import { Finding } from '../types/findings.js';
 import { RESERVED_EMAIL_DOMAINS } from '../scanner/engine.js';
 import { isNonPersonalAddress } from '../scanner/detectors.js';
 import { isValidIndianMobile, isValidPhone } from '../scanner/pii.js';
+import type { RawBytes } from './extract.js';
 import { isMoneyColumn, isPhoneColumn, readTable } from './table.js';
 
 export type ContactKind = 'email' | 'phone';
@@ -35,6 +36,10 @@ export interface ContactOptions {
   columns?: () => ColumnNumbers;
   /** Take the text as a number already judged to be a phone. */
   exact?: boolean;
+  /** Raw bytes of a file that stays blocked whatever is found: its amounts must not be reported as phones. In compressed bytes no run of digits means anything. */
+  raw?: RawBytes;
+  /** Printed by a command: numbers side by side are table columns, not one phone. */
+  printed?: boolean;
 }
 
 const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]/g;
@@ -166,6 +171,59 @@ function notAPhone(raw: string, before: string, columns: () => ColumnNumbers): b
   return /^\d{5}\.\d{5}$/.test(raw) ? columns().money.has(raw) : true;
 }
 
+/**
+ * Raw bytes have no column names, and pandas stores text cells with no gap
+ * between them ("12.0064102.5641"), so digits joined only by dots are amounts
+ * unless a label says phone. Only for files that are blocked anyway.
+ */
+const DOTTED = /^\d+(?:\.\d+)+$/;
+const rawAmount = (raw: string, before: string): boolean => DOTTED.test(raw) && !PHONE_LABEL.test(before);
+
+/** Stands for an amount or a date in printed output: nothing can be joined across it. */
+const GONE = '\u0001';
+/** "1,234,567.890", "12,34,567", "98765.5", "1.2e+07", "2026-12-31 10:30:00". A number with two dots may be a phone, and so may "9876501234.0", which is how pandas prints one; "9876501234.45" is a large total. */
+const AMOUNT_OR_DATE =
+  /(?<![\w+/]|\d[.,-])-?(?:\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d{1,9}\.\d+(?:e[+-]?\d+)?|\d{10,}\.(?!0+(?!\d))\d+|\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?)(?![\w/]|[.,-]\d)/gi;
+const withoutAmounts = (t: string): string => t.replace(AMOUNT_OR_DATE, (m: string, at: number) => (PHONE_LABEL.test(textBefore(t, at)) ? m : GONE));
+
+/** How many other numbers share the line of a match, when the line holds nothing but numbers; otherwise 0. */
+function numbersBeside(t: string, at: number, end: number): number {
+  const before = t.slice(Math.max(0, at - 400), at);
+  const after = t.slice(end, end + 400);
+  const rest = `${before.slice(before.lastIndexOf('\n') + 1)} ; ${after.split('\n', 1)[0]}`.replace(/\b(?:nan|nat|none|null)\b/gi, GONE);
+  // eslint-disable-next-line no-control-regex
+  return /[^\s\d.,;:|%$()[\]+\-/\u0001]/.test(rest) ? 0 : (rest.match(/\d+|\u0001/g) ?? []).length; // eslint-disable-line no-control-regex
+}
+
+/**
+ * Is this match really table columns side by side, such as a donor id and a
+ * count ("61234  54321")? Only the last ten digits count, so that a row number
+ * before a phone ("91  98765 43210") does not hide the phone. Single spaces
+ * stay a phone, unless the line is a row of numbers one space apart.
+ */
+function isColumns(m: RegExpMatchArray, t: string): boolean {
+  const at = m.index ?? 0;
+  const end = at + m[0].length;
+  const number = /(?:\d[ \t-]*){10}$/.exec(m[0])?.[0];
+  if (!number || !/^\d+(?:[ \t]+-?\d+)+$/.test(number) || m[0].startsWith('+') || PHONE_LABEL.test(textBefore(t, at))) return false;
+  if (/\t|[ ]{2}| -/.test(number)) return true;
+  // "3  61234  98765 43210": wider gaps around it make the pair one cell.
+  const oneSpaceAway = /[^\s] $/.test(t.slice(Math.max(0, at - 2), at)) || /^ [^\s]/.test(t.slice(end, end + 2));
+  if (oneSpaceAway && numbersBeside(t, at, end) >= 2) return true;
+  const inRow = /[\d\u0001][ \t]+$/.test(textBefore(t, at)) || /^[ \t]+-?[\d\u0001]/.test(t.slice(end, end + 8)); // eslint-disable-line no-control-regex
+  const parts = number.split(/[ \t]+-?/).map((p) => p.length).join();
+  return inRow && !/^(?:5,5|3,3,4|4,3,3|2,2,2,2,2|1(?:,1){9})$/.test(parts);
+}
+
+/** Matches of `re`, minus table columns. After one of those the search goes on from its second number, which may start a real phone. */
+function* phoneMatches(re: RegExp, t: string, printed?: boolean): Generator<RegExpExecArray> {
+  const r = new RegExp(re.source, re.flags);
+  for (let m = r.exec(t); m; m = r.exec(t)) {
+    if (!printed || !isColumns(m, t)) yield m;
+    else r.lastIndex = m.index + (/^\D*\d+/.exec(m[0])?.[0].length ?? 1);
+  }
+}
+
 export const lazy = <T>(f: () => T): (() => T) => {
   let v: T | undefined;
   return () => (v ??= f());
@@ -257,48 +315,53 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
     add('email', v);
   };
   const columns = opts.columns ?? lazy(() => columnNumbers(opts.tables ?? [input]));
+  const isAmount = (m: RegExpMatchArray, t: string): boolean => !!opts.raw && rawAmount(m[0], textBefore(t, m.index ?? 0));
   const addIndian = (raw: string, t = '', at = 0): void => {
+    if (opts.raw && rawAmount(raw, textBefore(t, at))) return;
     if (!opts.exact && notAPhone(raw, textBefore(t, at), columns)) return;
     if (isValidIndianMobile(raw)) add('phone', canonicalPhone(raw));
   };
 
   const scan = (raw: string, depth: number): void => {
-    const t = normalise(raw);
-    if (t.includes('@')) for (const m of t.matchAll(EMAIL)) addEmail(m[0]);
-    if (/@|\bat\b|[^a-z]at[^a-z]/i.test(t)) {
-      for (const m of t.matchAll(LOOSE_EMAIL)) {
+    const text = normalise(raw);
+    if (text.includes('@')) for (const m of text.matchAll(EMAIL)) addEmail(m[0]);
+    if (/@|\bat\b|[^a-z]at[^a-z]/i.test(text)) {
+      for (const m of text.matchAll(LOOSE_EMAIL)) {
         // Bare words ("meet at cafe dot com") need the dot spelled out too.
         if (/^\s+at\s+$/i.test(m[2]) && !/dot/i.test(m[4])) continue;
         const squash = (s: string) => s.replace(new RegExp(DOT, 'gi'), '.');
         addEmail(`${squash(m[1])}@${squash(m[3])}.${m[5]}`);
       }
     }
-    if (/\d/.test(t)) {
-      for (const m of t.matchAll(IN_MOBILE)) addIndian(m[0], t, m.index);
-      for (const m of t.matchAll(PAIRED)) addIndian(m[0], t, m.index);
+    if (opts.raw === 'packed') return;
+    if (/\d/.test(text)) {
+      const t = opts.printed ? withoutAmounts(text) : text;
+      for (const m of phoneMatches(IN_MOBILE, t, opts.printed)) addIndian(m[0], t, m.index);
+      for (const m of phoneMatches(PAIRED, t, opts.printed)) addIndian(m[0], t, m.index);
       for (const m of t.matchAll(IN_PLUS)) addIndian(m[0], t, m.index);
       for (const m of t.matchAll(LABELLED)) addIndian(m[1], t, m.index + m[0].length - m[1].length);
       for (const m of t.matchAll(FLOAT_PHONE)) addIndian(m[1]);
       for (const m of t.matchAll(SCI_PHONE)) addIndian((m[1] + m[2]).padEnd(10, '0'));
-      for (const m of t.matchAll(SPACED_DIGITS)) if (spacedIsPhone(m[0])) add('phone', canonicalPhone(m[0]));
+      for (const m of phoneMatches(SPACED_DIGITS, t, opts.printed)) if (spacedIsPhone(m[0])) add('phone', canonicalPhone(m[0]));
       for (const m of t.matchAll(IN_LANDLINE)) {
         const d = m[0].replace(/\D/g, '');
         if (d.length === 11) add('phone', d);
       }
       for (const m of t.matchAll(LABELLED_LANDLINE)) add('phone', m[1]);
-      for (const m of t.matchAll(INTERNATIONAL)) {
+      for (const m of phoneMatches(INTERNATIONAL, t, opts.printed)) {
+        if (isAmount(m, t)) continue;
         const plus = m[0].replace(/^00/, '+');
         const d = plus.replace(/\D/g, '');
         // "00" also starts plain zero-padded ids; require separators there.
         if (m[0].startsWith('00') && !/[ .\-/()]/.test(m[0])) continue;
         if (d.length >= 9 && new Set(d).size > 2 && isValidPhone(plus)) add('phone', canonicalPhone(plus));
       }
-      for (const m of t.matchAll(US_FORMAT)) if (isValidPhone(m[0])) add('phone', canonicalPhone(m[0]));
+      for (const m of phoneMatches(US_FORMAT, t, opts.printed)) if (!isAmount(m, t) && isValidPhone(m[0])) add('phone', canonicalPhone(m[0]));
     }
-    if (/\b(?:nine|eight|seven|six|nau|aath|saat|double|triple)\b/i.test(t)) {
-      for (const m of t.matchAll(SPELLED)) addIndian(spelledDigits(m[0]));
+    if (/\b(?:nine|eight|seven|six|nau|aath|saat|double|triple)\b/i.test(text)) {
+      for (const m of text.matchAll(SPELLED)) addIndian(spelledDigits(m[0]));
     }
-    if (depth < 2) for (const blob of decodedBlobs(t)) scan(blob, depth + 1);
+    if (depth < 2) for (const blob of decodedBlobs(text)) scan(blob, depth + 1);
   };
   scan(input, 0);
   return [...seen.values()];

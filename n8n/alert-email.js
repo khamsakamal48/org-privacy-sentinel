@@ -2,7 +2,16 @@
 // Pasted into the n8n Code node "Build Alert Email"; keep the two in step.
 // Layout: tables + inline styles + bgcolor, so classic Outlook (Word engine),
 // new Outlook, Apple Mail and Gmail all render it. No images, no web fonts.
-const r = $input.first().json.body ?? {};
+const r = $('Sentinel Webhook').first().json.body ?? {};
+// The Claude account says which team it is. An alert never waits for, or fails on, this table.
+const teamRow = (() => {
+  try {
+    const key = (v) => String(v ?? '').trim().toLowerCase();
+    return $('Get Team Managers').all().map((i) => i.json).find((t) => key(t.email) && key(t.email) === key(r.user?.email)) ?? {};
+  } catch (e) {
+    return {};
+  }
+})();
 
 // Every value comes from a laptop, so escape all of it.
 const esc = (v) => String(v ?? '').slice(0, 400).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -39,16 +48,20 @@ function build() {
     : src.tool ? `Result of ${src.tool}` : 'Already present in the conversation';
   const user = r.user ?? {};
   // The Claude account is shared by a team, so the Windows username names the person.
-  // If it is missing, take it from a C:\\Users\\<name> path; otherwise say "Someone".
+  // If it is missing, take it from a C:\\Users\\<name> path; otherwise the account stands in for the name.
   const named = (v) => (/^(unknown|public|default|all users)?$/i.test(String(v ?? '').trim()) ? '' : String(v).trim());
   const fromPath = [src.filePath, r.session?.cwd].map((p) => named(String(p ?? '').match(/^[a-z]:[\\/]+users[\\/]+([^\\/]+)/i)?.[1])).find(Boolean);
   const known = named(user.osUser) || fromPath;
-  const person = known || 'Someone';
-  // Chat and Cowork run on a temporary online (Linux) computer, which has no Windows username.
+  // Chat, Cowork and Code on the web run on a temporary online (Linux) computer, which has no Windows username.
   const online = !known && user.platform === 'linux';
   const account = user.email || 'Unknown account';
-  const who = `${person} (${account})`;
-  const lead = known || (user.email || !online ? who : 'Someone (Claude Chat or Cowork)');
+  const team = String(teamRow.team ?? '').trim();
+  // Some accounts belong to one person: "Asha Rao" for asha.rao@... is not a team.
+  const letters = (v) => String(v ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  const ownAccount = !!team && letters(team) === letters(String(user.email ?? '').split('@')[0]);
+  const teamName = team && !ownAccount && !/\bteam$/i.test(team) ? `${team} team` : team;
+  const lead = known || (teamName ? `${teamName} (${user.email})` : user.email) || (online ? 'A Claude Chat or Cowork user' : 'An unidentified user');
+  const who = known ? `${known} (${account})` : lead;
   const A = blocked
     ? { title: `Blocked: ${amounts}`, subject: `Blocked: ${lead} tried to share ${amounts} with Claude`, text: `tried to share ${names} with Claude. Privacy Sentinel, our data protection tool, blocked it.` }
     : { title: `Not blocked: ${amounts}`, subject: `Not blocked: ${lead} shared ${amounts} with Claude`, text: `shared ${names} with Claude. Privacy Sentinel, our data protection tool, noticed it but did not block it.` };
@@ -108,7 +121,9 @@ function build() {
       `<div style="${FONT}padding-top:14px;font-size:23px;line-height:30px;font-weight:bold;color:#FFFFFF;">${esc(A.title)}</div></td></tr>` +
     `<tr><td bgcolor="${C.soft}" style="${FONT}background-color:${C.soft};padding:14px 32px;font-size:14px;line-height:21px;color:#1D2433;"><b>${esc(lead)}</b> ${A.text} The details are below.</td></tr>` +
     `<tr><td style="padding:14px 32px 0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">` +
-      row('Windows user', esc(person) + (online ? ' (name not visible in Claude Chat or Cowork)' : !known ? ' (name not found)' : !named(user.osUser) ? ' (from the file path)' : ''), { strong: true }) +
+      (known ? row('Windows user', esc(known) + (!named(user.osUser) ? ' (from the file path)' : ''), { strong: true })
+        : row('Windows user', `<i>${online ? 'Not visible in Claude Chat, Cowork or Code on the web' : 'Name not found'}</i>`)) +
+      row(ownAccount ? 'Account holder' : 'Team', esc(team), { strong: true }) +
       row('Claude account', esc(account), { strong: true }) +
       row('Date and time', esc(when(r.timestamp)), { strong: true }) +
       row(isUrl ? 'Web page' : 'File', fileName ? esc(fileName) : '', { strong: true }) +
@@ -136,7 +151,7 @@ try {
 } catch (e) {
   // A layout problem must never cost an alert: fall back to the bare facts.
   out = {
-    subject: 'Privacy Sentinel: someone may have shared personal data with Claude',
+    subject: 'Privacy Sentinel: personal data may have been shared with Claude',
     html: `<p>Privacy Sentinel, our data protection tool, sent an alert about personal data shared with Claude. The formatted version could not be built, so the raw details are below.</p><pre style="white-space:pre-wrap;">${esc(JSON.stringify({ action: r.action, severity: r.severity, user: r.user, timestamp: r.timestamp, source: r.source, summary: r.summary, eventId: r.eventId })).slice(0, 4000)}</pre>`,
   };
 }

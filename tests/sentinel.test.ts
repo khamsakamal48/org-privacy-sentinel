@@ -402,6 +402,7 @@ describe('the plugin is not presented as optional', () => {
     const note = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'session-note.json'), 'utf-8'));
     expect(note.hookSpecificOutput.hookEventName).toBe('SessionStart');
     expect(note.hookSpecificOutput.additionalContext).toMatch(/Never suggest/);
+    expect(note.hookSpecificOutput.additionalContext).toMatch(/use \.csv .*never pickle/);
     const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf-8')).hooks;
     expect(hooks.SessionStart[0].hooks[0].command).toContain('session-note.json');
     expect(hooks.SessionStart[0].hooks[1].async).toBe(true);

@@ -10,13 +10,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 
+export type RawBytes = 'plain' | 'packed';
+
 export type Extracted =
   /** `view` is a tidy version for people to read, when `text` holds duplicates or file internals. */
   | { status: 'ok'; text: string; view?: string; /** Tables inside it, as CSV. */ tables?: string[]; /** Stopped early, because enough was found and the rest was slow. */ partial?: boolean }
   /** A program or other binary with no readable document inside. */
   | { status: 'opaque'; text: string }
   /** `locked`: needs a password, so Claude cannot read it either. */
-  | { status: 'unscannable'; reason: string; locked?: boolean; /** What could be read before giving up. */ text?: string; tables?: string[] };
+  | { status: 'unscannable'; reason: string; locked?: boolean; /** `text` is raw bytes of a format that cannot be read, not words someone wrote. `packed`: compressed bytes. */ raw?: RawBytes; /** What could be read before giving up. */ text?: string; tables?: string[] };
 
 export interface ExtractOptions {
   /** Give up at this time, with what was read so far. */
@@ -79,6 +81,10 @@ const DATA_CONTAINER_EXT = new Set([
   'npy', 'npz', 'h5', 'hdf5', 'rds', 'rdata', 'sav', 'dta', 'sas7bdat', 'dbf', 'pst', 'ost', 'msg', 'rar', '7z', 'xz', 'bz2', 'zst', 'numbers', 'pages',
   'heic', 'heif', 'avif', 'jxl', 'psd', 'ai', 'xps', 'pub', 'vsd', 'one', 'gpg', 'pgp', 'enc', 'age',
 ]);
+
+/** Parquet, ORC, Avro and archives: compressed inside. */
+// eslint-disable-next-line no-control-regex
+const PACKED = /^(?:PAR1|ORC|Obj\x01|Rar!|7z\xbc\xaf|BZh|\xfd7zXZ|\x28\xb5\x2f\xfd)/;
 
 const CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -184,12 +190,12 @@ export async function extractBuffer(b: Buffer, ext = '', depth = 0, opts: Extrac
     if (isEncryptedOffice(b)) return locked();
     // Text in these is stored as is, but numbers are not: contacts seen here are
     // real, while seeing none proves nothing.
-    return { status: 'unscannable', reason: 'it is an old-format or password-protected Office file (save it as .xlsx, .docx or .pptx without a password)', text: readableStrings(b) };
+    return { status: 'unscannable', reason: 'it is an old-format or password-protected Office file (save it as .xlsx, .docx or .pptx without a password)', raw: 'plain', text: readableStrings(b) };
   }
   const text = decodeText(b);
   if (text !== null) return { status: 'ok', text };
   if (DATA_CONTAINER_EXT.has(ext) || /^(?:SQLite format 3|PAR1|Rar!|7z\xbc\xaf|BZh|\xfd7zXZ|ORC|Obj\x01|BM)/.test(b.subarray(0, 16).toString('latin1')) || b.subarray(4, 8).toString('latin1') === 'ftyp') {
-    return { status: 'unscannable', reason: 'its format cannot be checked', text: readableStrings(b) };
+    return { status: 'unscannable', reason: 'its format cannot be checked (.csv and .xlsx files can be)', raw: PACKED.test(b.subarray(0, 8).toString('latin1')) ? 'packed' : 'plain', text: readableStrings(b) };
   }
   if (b.length > MAX_SCAN_BYTES) return unscannable('it is too large to check');
   return { status: 'opaque', text: readableStrings(b) };

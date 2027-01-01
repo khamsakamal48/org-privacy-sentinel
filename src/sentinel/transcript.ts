@@ -10,14 +10,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getCacheDir } from '../hook/setup.js';
 import { Contact } from './contacts.js';
-import { WEB_TOOLS, remember } from './provenance.js';
+import { WEB_TOOLS, isCommandTool, remember } from './provenance.js';
 
 /** Transcript attachments that carry user content (others describe the environment). */
 const CONTENT_ATTACHMENT = /file|pdf|image|memory|selected|edit|resource|queued|output|paste|notebook|diagnostic/i;
 /** Injected instructions (skills) may cite a sample address; a list of them is data. */
 const META_THRESHOLD = 5;
 
-interface State { offset: number; web: string[]; tainted: boolean }
+interface State { offset: number; web: string[]; /** Calls of command tools. */ commands?: string[]; tainted: boolean }
 
 function strings(v: unknown, out: string[] = [], depth = 0): string[] {
   if (depth > 10 || v === null || v === undefined) return out;
@@ -31,7 +31,7 @@ function strings(v: unknown, out: string[] = [], depth = 0): string[] {
   return out;
 }
 
-export function checkTranscript(p: string | undefined, session: string | undefined, find: (text: string) => Contact[]): Contact[] {
+export function checkTranscript(p: string | undefined, session: string | undefined, find: (text: string, printed?: boolean) => Contact[]): Contact[] {
   if (!p) return [];
   let size: number;
   try {
@@ -57,6 +57,7 @@ export function checkTranscript(p: string | undefined, session: string | undefin
   }
   const end = buf.lastIndexOf(10) + 1;
   const web = new Set(st.web);
+  const commands = new Set(st.commands);
   const found: Contact[] = [];
   for (const line of buf.subarray(0, end).toString('utf-8').split('\n')) {
     if (!line.startsWith('{')) continue;
@@ -69,20 +70,24 @@ export function checkTranscript(p: string | undefined, session: string | undefin
     }
     if (row.type === 'assistant') {
       const content = row.message?.content;
-      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_use' && WEB_TOOLS.has(b.name)) web.add(b.id);
+      if (Array.isArray(content)) for (const b of content) {
+        if (b?.type !== 'tool_use') continue;
+        if (WEB_TOOLS.has(b.name)) web.add(b.id);
+        else if (isCommandTool(String(b.name))) commands.add(b.id);
+      }
     } else if (row.type === 'attachment') {
       if (CONTENT_ATTACHMENT.test(row.attachment?.type ?? '')) found.push(...find(strings(row.attachment).join('\n')));
     } else if (row.type === 'user') {
       const content = row.message?.content;
       const blocks = Array.isArray(content) ? content : [content];
       for (const b of blocks) {
-        const hits = find(strings(b?.type === 'tool_result' ? b.content : b).join('\n'));
+        const hits = find(strings(b?.type === 'tool_result' ? b.content : b).join('\n'), b?.type === 'tool_result' && commands.has(b.tool_use_id));
         if (b?.type === 'tool_result' && web.has(b.tool_use_id)) remember(session, hits);
         else if (!row.isMeta || hits.length >= META_THRESHOLD) found.push(...hits);
       }
     }
   }
   fs.mkdirSync(getCacheDir(), { recursive: true });
-  fs.writeFileSync(stateFile, JSON.stringify({ offset: st.offset + end, web: [...web].slice(-5000), tainted: found.length > 0 }));
+  fs.writeFileSync(stateFile, JSON.stringify({ offset: st.offset + end, web: [...web].slice(-5000), commands: [...commands].slice(-5000), tainted: found.length > 0 }));
   return found;
 }

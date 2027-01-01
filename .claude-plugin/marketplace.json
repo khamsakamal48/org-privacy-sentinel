@@ -8,7 +8,7 @@
       "name": "org-privacy-sentinel",
       "source": "./",
       "description": "Org-wide privacy guardrail for Claude Code: stops email addresses and phone numbers supplied by users (typed, pasted, or in Excel, Word, PDF, image and other files) from reaching Claude, allows ones found by public web research, and sends a masked report to the organisation's n8n webhook.",
-      "version": "0.2.8"
+      "version": "0.2.11"
     }
   ]
 }
