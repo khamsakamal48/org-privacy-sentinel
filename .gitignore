@@ -58,3 +58,6 @@ Team List.csv
 # Alert address and keys: only in the package uploaded to claude.ai
 org-private.json
 managed-settings.private.json
+
+# Launch video output (large files; laptops clone this repo)
+brag-output/
