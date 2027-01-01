@@ -7,7 +7,9 @@ const r = $input.first().json.body ?? {};
 // Every value comes from a laptop, so escape all of it.
 const esc = (v) => String(v ?? '').slice(0, 400).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const FONT = "font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;";
-const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// Indian grouping: 1,56,061 and 1,00,00,000.
+const num = (n) => (Number(n) || 0).toLocaleString('en-IN');
+const count = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 const when = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' IST';
@@ -79,7 +81,7 @@ function build() {
   const found = unchecked ? '' : heading('What was found') +
     `<tr><td style="padding:0 32px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">` +
     `<tr><td bgcolor="#F4F6F9" style="${head}">Type</td><td bgcolor="#F4F6F9" align="right" width="60" style="${head}">Count</td><td bgcolor="#F4F6F9" style="${head}">Masked examples</td></tr>` +
-    byType.slice(0, 20).map(([k, n]) => `<tr><td valign="top" style="${cell}">${esc(k)}</td><td valign="top" align="right" style="${cell}font-weight:bold;color:${C.main};">${esc(n)}</td>` +
+    byType.slice(0, 20).map(([k, n]) => `<tr><td valign="top" style="${cell}">${esc(k)}</td><td valign="top" align="right" style="${cell}font-weight:bold;color:${C.main};">${num(n)}</td>` +
       `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;word-break:break-all;">${(samples[k] ?? []).slice(0, 3).map(esc).join('<br>') || '-'}</td></tr>`).join('') +
     `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Real values are never sent. They stay on the employee's computer.</td></tr>`;
 
@@ -92,16 +94,16 @@ function build() {
       const rows = (Array.isArray(l.rows) ? l.rows : []).slice(0, 5);
       const more = Number(l.cells) - rows.length;
       return `<tr><td valign="top" style="${cell}"><b>${esc(l.column)}</b>${l.columnName ? ': ' + esc(l.columnName) : ''}${l.table ? ` (sheet ${esc(l.table)})` : ''}<br><span style="font-size:12px;color:#5B6472;">${esc(l.type)}</span></td>` +
-        `<td valign="top" style="${cell}">${esc(rows.join(', '))}${more > 0 ? ` and ${l.atLeast ? 'at least ' : ''}${more} more` : ''}</td>` +
+        `<td valign="top" style="${cell}">${esc(rows.join(', '))}${more > 0 ? ` and ${l.atLeast ? 'at least ' : ''}${num(more)} more` : ''}</td>` +
         `<td valign="top" style="${cell}font-family:Consolas,Menlo,'Courier New',monospace;font-size:13px;">${l.shape ? esc(l.shape) : '-'}</td></tr>`;
     }).join('') +
     `</table></td></tr><tr><td style="${FONT}padding:8px 32px 0 32px;font-size:12px;line-height:18px;color:#5B6472;">Each # is one digit. The same value can appear in several rows, so these numbers can be higher than the count above.</td></tr>`;
 
   const notes = [];
-  if (r.addressDataset) notes.push(`<b>Looks like a contact list.</b> The data has a column named "${esc(r.addressDataset.column)}" with about ${esc(r.addressDataset.rows)} rows.`);
+  if (r.addressDataset) notes.push(`<b>Looks like a contact list.</b> The data has a column named "${esc(r.addressDataset.column)}" with about ${num(r.addressDataset.rows)} rows.`);
   if (r.fileScan?.truncated) notes.push('<b>Large file.</b> Only the first part was checked, so the real count may be higher.');
   const st = r.sessionTotals;
-  if (st && st.events > 1) notes.push(`<b>Repeated in the same chat.</b> ${esc(st.events)} alerts so far, ${esc(st.total)} items in total.`);
+  if (st && st.events > 1) notes.push(`<b>Repeated in the same chat.</b> ${num(st.events)} alerts so far, ${num(st.total)} items in total.`);
   const late = Date.now() - new Date(r.timestamp).getTime();
   if (late > 15 * 60 * 1000) notes.push('<b>Delivered late.</b> The computer could not reach the alert service when this happened.');
 

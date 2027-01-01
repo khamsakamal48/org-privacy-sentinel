@@ -49,6 +49,8 @@ expectName('unnamed', 'Unnamed');
 const placesHtml = render(samples['blocked-file-places']).html;
 for (const t of ['Where to look in the file', '53, 383, 533, 808, 833 and 317 more', '###.#######', '(sheet 2)']) if (!placesHtml.includes(t)) problems.push(`places: missing ${t}`);
 if (/Where to look/.test(render(samples['blocked-prompt-medium']).html)) problems.push('older report shows an empty location table');
+const lakh = render(base({ summary: { total: 275351, byType: { 'Email Address': 156060, 'Phone Number': 119291 } } }));
+if (!lakh.subject.includes('2,75,351 items') || !lakh.html.includes('>1,56,060<')) problems.push('counts must use lakhs and crores');
 const broken = render(null);
 if (!/could not be built|alert/i.test(broken.html)) problems.push('null report: no email');
 console.log(problems.length ? 'FAIL\n' + problems.join('\n') : 'all email checks passed');

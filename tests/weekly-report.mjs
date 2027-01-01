@@ -46,6 +46,21 @@ need(/Some were not blocked/.test(run(live, [alert({ action: 'notice' }), alert(
   const r = run(live, [alert({ os_user: '<script>x</script>', file_path: 'C:\\<img src=x>.csv', hostname: '</td>', by_type: '{"<b>evil</b>":1}' })]);
   need(!/<script|<img|<b>evil/.test(r.pdf + r.emailHtml), 'input is escaped');
 }
+{
+  const shown = (alerts, label) => ['emailHtml', 'pdf'].map((k) => run(live, alerts)[k].match(new RegExp(`>([\\d,]+)</div><div[^>]*>${label} blocked<`))?.[1]).join('|');
+  const big = (o) => alert({ total: 2500, by_type: '{"Email Address":1500,"Phone Number":900,"Indian Mobile Number":100,"Street Address":7}', ...o });
+  const E = 'Email addresses', P = 'Phone numbers';
+  need(shown([big(), big()], E) === '1,500|1,500' && shown([big(), big()], P) === '1,000|1,000', 'a retry is not added up, and both phone types count');
+  const lakh = run(live, [alert({ total: 10253936, by_type: '{"Email Address":156061,"Phone Number":10097875}' })]);
+  for (const k of ['emailHtml', 'pdf']) need(lakh[k].includes('1,56,061') && lakh[k].includes('1,00,97,875') && !lakh[k].includes('156,061'), `${k}: counts use lakhs and crores`);
+  const table = lakh.emailHtml.slice(lakh.emailHtml.indexOf('Incidents by team')).match(/<tr>.*?<\/tr>/)[0];
+  need((table.match(/<td/g) ?? []).length === 4, 'the email team table keeps to four columns so it fits a phone');
+  need(/name="viewport"/.test(lakh.emailHtml) && /<td align="center"[^>]*><!--\[if mso\]><table[^>]*align="center"/.test(lakh.emailHtml), 'the email is centred, in old Outlook too');
+  need(shown([big(), alert({ os_user: 'ravi' })], E) === '1,505|1,505', 'different incidents are added up');
+  need(shown([big({ action: 'notice' }), big({ action: null }), alert()], E) === '5|5', 'only blocked alerts are counted');
+  need(shown([big({ action: 'allowed-web-research' })], E) === '0|0', 'web research is not counted');
+  need(/Team A<\/b>.*?>1,500<\/td>.*?>1,000<\/td>/.test(run(live, [big()]).emailHtml), 'the team table shows both counts');
+}
 need(count([], live) === 0 && /No incidents/.test(run(live, [{}]).emailHtml), 'an empty log gives a clean report');
 let threw = false; try { run({ ...live, 'From date': '2027-01-05' }); } catch { threw = true; }
 need(threw, 'reversed dates are refused');
