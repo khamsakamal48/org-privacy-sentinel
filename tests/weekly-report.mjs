@@ -67,6 +67,7 @@ need(threw, 'reversed dates are refused');
 
 const s = run({});
 need(/^SAMPLE - /.test(s.subject) && s.emailHtml.includes('SAMPLE DATA') && s.pdf.includes('SAMPLE DATA'), 'sample runs are labelled everywhere');
+need(s.teams === 4 && ['Donor Team', 'Giving Team', 'Design Team'].every((t) => s.emailHtml.includes(t)), 'the sample brings its own made-up teams');
 need(s.incidents === 7, `sample should have 7 incidents, got ${s.incidents}`);
 for (const [n, h] of Object.entries({ email: s.emailHtml, pdf: s.pdf })) {
   const v = h.replace(/<!--.*?-->/g, '');

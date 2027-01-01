@@ -26,7 +26,8 @@ const period = `${niceDay(start)} to ${niceDay(end - 1)}`;
 const sample = !/^live/i.test(String(form['Which data?'] ?? ''));
 
 // ---- Teams: the shared Claude account identifies the team. ----
-const teams = new Map(teamRows.filter((t) => t.email).map((t) => [String(t.email).trim().toLowerCase(), t]));
+const sampleTeams = [{ email: 'donor-team@example.com', team: 'Donor Team' }, { email: 'giving-team@example.com', team: 'Giving Team' }, { email: 'design-team@example.com', team: 'Design Team' }];
+const teams = new Map((sample ? sampleTeams : teamRows).filter((t) => t.email).map((t) => [String(t.email).trim().toLowerCase(), t]));
 const teamOf = (email) => teams.get(String(email ?? '').trim().toLowerCase());
 
 function sampleRows() {
