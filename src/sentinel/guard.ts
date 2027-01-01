@@ -8,10 +8,11 @@ import * as path from 'path';
 import { AddressScan, scanAddresses } from './address.js';
 import { ColumnNumbers, Contact, MAX_CONTACTS, columnNumbers, findContacts, lazy } from './contacts.js';
 import { EXTRACT_MS, RawBytes, TextPiece, extractBuffer, embeddedFiles, extractFile, isContainer, isImage, largeTextPieces } from './extract.js';
+import { INSTRUCTIONS, SAMPLE_LIMIT, agentFiles, isLoadedLater, memoryIndexes, nestedFolders, skillFiles } from './loaded.js';
 import { filesForCommand, findPaths, isContentFile } from './paths.js';
 import { OrgPolicy } from './policy.js';
 import { holdsPhones } from './table.js';
-import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, isCommandTool, privateUrlReason, remember } from './provenance.js';
+import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, isCommandTool, isSharedData, privateUrlReason, remember } from './provenance.js';
 import { claudeAccountEmail } from './report.js';
 import { checkTranscript } from './transcript.js';
 
@@ -25,6 +26,8 @@ export interface HookPayload {
   tool_name?: string;
   tool_input?: Record<string, unknown>;
   tool_response?: unknown;
+  /** UserPromptExpansion: the "/name" being run. */
+  command_name?: string;
   tool_calls?: { tool_name?: string; tool_input?: Record<string, unknown>; tool_response?: unknown }[];
 }
 
@@ -50,6 +53,10 @@ export interface Block {
   tablesPartial?: boolean;
   /** Street addresses, when already counted piece by piece. */
   addresses?: AddressScan;
+  /** What the user can do about it, in place of the safe copy advice. */
+  advice?: string;
+  /** Claude's own note, not user data: it is told to leave the contacts out, and nobody is alerted. */
+  ownNote?: boolean;
   /** Data already reached the conversation; only a new chat clears it. */
   needsNewChat?: boolean;
 }
@@ -157,8 +164,8 @@ export class Guard {
     return unreadable;
   }
 
-  /** CLAUDE.md and rules files are loaded into every conversation without a tool call. */
-  private memoryFiles(): string[] {
+  /** CLAUDE.md and rules files are loaded without a tool call: at the start those of `cwd` and above, later those of `folders`. */
+  private memoryFiles(folders?: string[]): string[] {
     const out: string[] = [];
     const add = (p: string, depth = 0): void => {
       if (out.includes(p) || depth > 5) return;
@@ -177,15 +184,42 @@ export class Guard {
         // absent
       }
     };
-    for (let d = this.cwd; ; d = path.dirname(d)) {
-      for (const n of ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', path.join('.claude', 'CLAUDE.md')]) add(path.join(d, n));
+    const dirs = folders ?? [this.cwd];
+    if (!folders) while (path.dirname(dirs[dirs.length - 1]) !== dirs[dirs.length - 1]) dirs.push(path.dirname(dirs[dirs.length - 1]));
+    for (const d of dirs) {
+      for (const n of INSTRUCTIONS) add(path.join(d, n));
       rules(path.join(d, '.claude', 'rules'));
-      if (path.dirname(d) === d) break;
     }
+    if (folders) return out;
     const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
     add(path.join(cfg, 'CLAUDE.md'));
     rules(path.join(cfg, 'rules'));
     return out;
+  }
+
+  /** One of the files Claude Code loads by itself. */
+  private async checkLoaded(p: string, what: string, atLeast = 1): Promise<Block | null> {
+    const b = await this.checkFile(p);
+    if (!b || (!b.unscannable && b.contacts.length < atLeast)) return null;
+    return { ...b, what, advice: b.unscannable ? undefined : 'Open that file, remove the contact details and try again.' };
+  }
+
+  /** The text behind "/name" or the Skill tool. */
+  private async checkSkill(name: unknown): Promise<Block | null> {
+    if (typeof name !== 'string') return null;
+    for (const p of skillFiles(name, this.cwd)) {
+      const b = await this.checkLoaded(p, `the skill "${name}" (${p})`, SAMPLE_LIMIT);
+      if (b) return b;
+    }
+    return null;
+  }
+
+  /** A skill or command the user typed. Its text goes to Claude without a tool call. */
+  async expansion(): Promise<Block | null> {
+    const text = this.input.prompt ?? '';
+    const typed = this.supplied(text);
+    if (typed.length) return { what: 'your message', contacts: typed, text, source: 'prompt' };
+    return this.checkSkill(this.input.command_name);
   }
 
   async prompt(): Promise<Block | null> {
@@ -207,9 +241,17 @@ export class Guard {
     if (f) return f;
 
     for (const p of this.memoryFiles()) {
-      const b = await this.checkFile(p);
-      if (b) return { ...b, what: `the instructions file "${p}", which is loaded into every chat` };
+      const b = await this.checkLoaded(p, `the instructions file "${p}", which is loaded into every chat`);
+      if (b) return b;
     }
+    if (process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') {
+      for (const p of memoryIndexes(this.cwd, this.input.transcript_path)) {
+        const b = await this.checkLoaded(p, `Claude's memory file "${p}", which is loaded into every chat`);
+        if (b) return b;
+      }
+    }
+    const skill = await this.checkSkill(/^\s*\/([\w./:-]{1,120})(?:\s|$)/.exec(text)?.[1]);
+    if (skill) return skill;
     const leaked = dropKnown(this.input.session_id, checkTranscript(this.input.transcript_path, this.input.session_id, (t, printed) => this.find(t, undefined, undefined, undefined, printed)));
     if (leaked.length) return { what: 'this conversation', contacts: leaked, source: 'tool_output', needsNewChat: true };
     return null;
@@ -221,6 +263,28 @@ export class Guard {
     if (tool === 'WebFetch') {
       const why = privateUrlReason(String(ti.url ?? ''));
       if (why) return { what: `the link ${String(ti.url ?? '').slice(0, 80)}`, contacts: [], source: 'tool_output', unscannable: `${why}, so it is treated as private data, not public research` };
+    }
+    const target = ti.file_path ?? ti.notebook_path ?? ti.path;
+    const targetPath = typeof target === 'string' ? path.resolve(this.cwd, target.replace(/^~(?=[\\/])/, os.homedir())) : '';
+    if (AUTHORING_TOOLS.has(tool) && targetPath && isLoadedLater(targetPath, this.cwd, this.input.transcript_path)) {
+      // Otherwise every later chat would be stopped because of this note.
+      const edits = Array.isArray(ti.edits) ? ti.edits.map((e: { new_string?: unknown }) => e?.new_string) : [];
+      const added = collect([ti.content, ti.new_string, ti.new_source, edits]).text;
+      const contacts = this.find(added);
+      if (contacts.length) return { what: `a note in "${base(targetPath)}"`, contacts, source: 'tool_output', ownNote: true };
+    }
+    if (tool === 'Skill') {
+      const b = await this.checkSkill(ti.skill ?? ti.command ?? ti.name);
+      if (b) return b;
+    }
+    if ((tool === 'Agent' || tool === 'Task') && typeof ti.subagent_type === 'string') {
+      const a = agentFiles(ti.subagent_type, this.cwd);
+      for (const [list, atLeast] of [[a.definition, SAMPLE_LIMIT], [a.memory, 1]] as [string[], number][]) {
+        for (const p of list) {
+          const b = await this.checkLoaded(p, `the file "${p}" of the agent "${ti.subagent_type}"`, atLeast);
+          if (b) return b;
+        }
+      }
     }
     let files: string[] = [];
     if (tool === 'Read' || tool === 'NotebookRead') {
@@ -237,21 +301,28 @@ export class Guard {
     }
     const b = await this.checkFiles(files);
     if (b) return b;
+    const opened = [targetPath, ...(typeof ti.command === 'string' ? findPaths(ti.command, this.cwd).map((h) => h.path) : [])].filter(Boolean);
+    const folders = [...new Set(opened.flatMap((p) => nestedFolders(p, this.cwd)))].slice(0, 50);
+    for (const p of folders.length ? this.memoryFiles(folders) : []) {
+      const n = await this.checkLoaded(p, `the instructions file "${p}", which is loaded when Claude works in that folder`);
+      if (n) return n;
+    }
     // Claude has only seen checked data, so contacts it writes itself are not user data.
     remember(this.input.session_id, this.find(collect(ti).text));
     return null;
   }
 
   /** Contacts in a tool result that Claude must not see. Web research is recorded as allowed instead. */
-  async result(tool: string, response: unknown): Promise<{ block: Block | null; web: Contact[] }> {
+  async result(tool: string, response: unknown, toolInput: Record<string, unknown> = {}): Promise<{ block: Block | null; web: Contact[] }> {
     if (AUTHORING_TOOLS.has(tool)) return { block: null, web: [] };
     const { text, images } = collect(response);
-    if (WEB_TOOLS.has(tool)) {
+    const shared = tool === 'WebFetch' && [toolInput.url, (response as { url?: unknown } | null)?.url].some((u) => typeof u === 'string' && isSharedData(u));
+    if (WEB_TOOLS.has(tool) && !shared) {
       const web = this.find(text);
       remember(this.input.session_id, web);
       return { block: null, web };
     }
-    const what = `the result of ${tool || 'a tool'}`;
+    const what = shared ? 'a shared file or page (only public websites count as research)' : `the result of ${tool || 'a tool'}`;
     const contacts = dropKnown(this.input.session_id, this.find(text, undefined, undefined, undefined, isCommandTool(tool)));
     if (contacts.length) return { block: { what, contacts, text, source: 'tool_output' }, web: [] };
     if (tool !== 'Read') {
@@ -270,7 +341,7 @@ export class Guard {
   /** Last gate: everything about to be sent to Claude, exactly as it would see it. */
   async batch(): Promise<Block | null> {
     for (const c of this.input.tool_calls ?? []) {
-      const { block } = await this.result(c.tool_name ?? '', c.tool_response);
+      const { block } = await this.result(c.tool_name ?? '', c.tool_response, c.tool_input);
       if (block) return { ...block, needsNewChat: true };
     }
     return null;
@@ -307,11 +378,13 @@ export function collect(value: unknown): { text: string; images: Buffer[] } {
 
 /** Same shape as the original result, with every string withheld. */
 export function withhold(value: unknown, message: string): unknown {
+  // WebFetch shows Claude only its `result`, so the reason has to stand there.
+  const only = typeof (value as { result?: unknown } | null)?.result === 'string' ? 'result' : null;
   let said = false;
   const visit = (v: unknown, key: string): unknown => {
     if (typeof v === 'string') {
       if (key === 'type' || key === 'mode') return v;
-      if (said) return '';
+      if (said || (only && key !== only)) return '';
       said = true;
       return message;
     }

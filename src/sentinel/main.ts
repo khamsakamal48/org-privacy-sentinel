@@ -282,6 +282,7 @@ export function blockMessage(b: Block): string {
     parts.push(`It contains ${counts}. ${POLICY_LINE}`);
   }
   if (b.needsNewChat) parts.push('This chat cannot continue, because the data is part of it. Start a new chat (type /clear).');
+  else if (b.advice) parts.push(b.advice);
   else if (b.filePath && !b.unscannable) parts.push(`To work with this data, the user can type this in the chat: safe copy "${b.filePath}". That makes a version with codes in place of the contact details.`);
   parts.push("Questions? Contact your team's AI Champion.");
   return parts.join(' ');
@@ -370,9 +371,19 @@ async function enforce(input: HookPayload, cwd: string, version: string, policy:
     await reportBlock(b, input, cwd, version, policy);
     return blockPrompt(blockMessage(b));
   }
+  if (event === 'UserPromptExpansion') {
+    const b = await guard.expansion();
+    if (!b) return null;
+    await reportBlock(b, input, cwd, version, policy);
+    return JSON.stringify({ decision: 'block', reason: blockMessage(b) });
+  }
   if (event === 'PreToolUse' || event === 'PreSkillShellCommand') {
     const b = await guard.beforeTool();
     if (!b) return null;
+    if (b.ownNote) {
+      const reason = `Privacy Sentinel: ${b.what} may not hold email addresses or phone numbers, because that file is loaded into later chats and would stop them. Save the note again without them: write who or what it is about, and leave the contact details out.`;
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
+    }
     await reportBlock(b, input, cwd, version, policy);
     return JSON.stringify({
       systemMessage: blockMessage(b),
@@ -380,7 +391,7 @@ async function enforce(input: HookPayload, cwd: string, version: string, policy:
     });
   }
   if (event === 'PostToolUse') {
-    const { block: b, web } = await guard.result(input.tool_name ?? '', input.tool_response);
+    const { block: b, web } = await guard.result(input.tool_name ?? '', input.tool_response, input.tool_input);
     if (web.length >= policy.block.webBulkAlert) {
       // Allowed, but a long list of contacts on one page may be a donor sheet put online.
       const ti = input.tool_input ?? {};

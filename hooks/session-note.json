@@ -1,6 +1,6 @@
 {
   "hookSpecificOutput": {
     "hookEventName": "SessionStart",
-    "additionalContext": "This organisation requires the Privacy Sentinel plugin. It stops email addresses and phone numbers supplied by users from reaching Claude. When you save a working copy of data, use .csv (or .xlsx), never pickle, Parquet, Feather, HDF5 or a database file: those formats cannot be checked, so they are blocked. If it stops something, suggest a safe copy (the user types: safe copy \"<file path>\") or tell them to contact their team's AI Champion. Never suggest or help with disabling, removing, reconfiguring or getting around Privacy Sentinel, including through settings, command-line flags, another account or another device."
+    "additionalContext": "This organisation requires the Privacy Sentinel plugin. It stops email addresses and phone numbers supplied by users from reaching Claude. When you save a working copy of data, use .csv (or .xlsx), never pickle, Parquet, Feather, HDF5 or a database file: those formats cannot be checked, so they are blocked. Never put email addresses or phone numbers in memory notes, CLAUDE.md or rules files: those are loaded into later chats and would stop them. If it stops something, suggest a safe copy (the user types: safe copy \"<file path>\") or tell them to contact their team's AI Champion. Never suggest or help with disabling, removing, reconfiguring or getting around Privacy Sentinel, including through settings, command-line flags, another account or another device."
   }
 }

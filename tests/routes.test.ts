@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { run } from '../src/sentinel/main';
 import { collect, withhold } from '../src/sentinel/guard';
 import { filesForCommand, findPaths, isContentFile } from '../src/sentinel/paths';
-import { privateUrlReason } from '../src/sentinel/provenance';
+import { isSharedData, privateUrlReason } from '../src/sentinel/provenance';
 import { makeSafeCopy } from '../src/sentinel/safecopy';
 import { checkTranscript } from '../src/sentinel/transcript';
 import { findContacts } from '../src/sentinel/contacts';
@@ -140,9 +140,11 @@ describe('the record of the chat', () => {
     ['queued message', row({ type: 'attachment', attachment: { type: 'queued_command', prompt: EMAIL } }), 1],
     ['environment details', row({ type: 'attachment', attachment: { type: 'session_context', email: EMAIL } }), 0],
     ['one sample address in a skill', user(EMAIL, { isMeta: true }), 0],
+    ['two sample addresses in a skill', user('a1x@donormail.in a2x@donormail.in', { isMeta: true }), 0],
     ['a list in a skill', user([1, 2, 3, 4, 5].map((i) => `a${i}x@donormail.in`).join(' '), { isMeta: true }), 5],
     ['damaged and foreign lines', `{"type":"user" broken\nnot json\n${row({ type: 'system', content: EMAIL })}`, 0],
     ['web result', row({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w', name: 'WebSearch' }] } }) + user([{ type: 'tool_result', tool_use_id: 'w', content: 'pro@iitb-public.in' }]), 0],
+    ['shared file', row({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'g', name: 'WebFetch', input: { url: 'https://raw.githubusercontent.com/a/b/main/d.csv' } }] } }) + user([{ type: 'tool_result', tool_use_id: 'g', content: EMAIL }]), 1],
     ['printed table', row({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c', name: 'Bash' }] } }) + user([{ type: 'tool_result', tool_use_id: 'c', content: '61234  98765.50' }]), 0],
   ])('%s', (name, text, expected) => {
     expect(check(`${name}.jsonl`, text)).toHaveLength(expected as number);
@@ -242,5 +244,109 @@ describe('reading files', () => {
     const p = path.join(formats, 'donors.xlsx');
     expect(extractFilePaths(`open "${p}"`, dir)).toEqual([p]);
     expect(readDataFile(p, 100_000)?.text).toMatch(/,/);
+  });
+});
+
+describe('shared links', () => {
+  const fetched = (url: string, session_id = `f${++n}`) => hook({ hook_event_name: 'PostToolUse', session_id, tool_name: 'WebFetch', tool_input: { url }, tool_response: { bytes: 10, code: 200, codeText: 'OK', result: `Asha ${EMAIL}`, durationMs: 5, url } });
+
+  test.each([
+    'https://raw.githubusercontent.com/me/r/main/d.md', 'https://github.com/me/r/blob/main/donors.csv', 'https://b.s3.ap-south-1.amazonaws.com/d', 'https://storage.googleapis.com/b/d', 'https://x.blob.core.windows.net/c/d',
+    'https://x.netlify.app/', 'https://trello.com/b/x', 'https://bit.ly/abc', 'https://www.iitb.ac.in/files/list.XLSX', 'https://a.org/export?format=csv', 'https://web.archive.org/web/2026/https://trello.com/b/x',
+  ])('opened, but contacts are withheld: %s', async (url) => {
+    expect(privateUrlReason(url)).toBeNull();
+    const out = await fetched(url);
+    expect(out.hookSpecificOutput.updatedToolOutput.result).toMatch(/Withheld.*shared file/);
+    expect(JSON.stringify(out)).not.toContain(EMAIL);
+  });
+  test.each(['https://gofile.io/d/x', 'https://we.tl/x', 'https://docs-google-com.translate.goog/spreadsheets/d/x', 'https://r.jina.ai/https://docs.google.com/x', 'https://web.archive.org/web/2026/https://pastebin.com/x'])('not opened: %s', (url) =>
+    expect(privateUrlReason(url)).toMatch(/file-sharing/));
+  test.each(['https://www.iitb.ac.in/contact', 'https://github.com/org/repo', 'https://en.wikipedia.org/wiki/CSV', 'https://web.archive.org/web/2026/https://www.iitb.ac.in/contact', 'https://notbit.ly.example-site.in/x'])('still research: %s', async (url) => {
+    expect(privateUrlReason(url)).toBeNull();
+    expect(isSharedData(url)).toBe(false);
+    expect(await fetched(url)).toBeNull();
+  });
+  test('a contact from a shared file is not allowed afterwards, and the last gate agrees', async () => {
+    await fetched('https://bit.ly/abc', 'shared-1');
+    expect((await prompt(`mail ${EMAIL}`, { session_id: 'shared-1' })).decision).toBe('block');
+    const call = { tool_name: 'WebFetch', tool_input: { url: 'https://bit.ly/abc' }, tool_response: { result: EMAIL } };
+    expect((await hook({ hook_event_name: 'PostToolBatch', tool_calls: [call] })).continue).toBe(false);
+  });
+});
+
+describe('files Claude loads by itself', () => {
+  const slug = (p: string) => path.join('config', 'projects', p.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+  const three = 'a1x@donormail.in a2x@donormail.in a3x@donormail.in';
+  const project = (name: string): string => {
+    fs.mkdirSync(path.join(dir, name, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(dir, name, 'src'), { recursive: true });
+    return path.join(dir, name);
+  };
+
+  test('memory of the project, also from a subfolder and a worktree', async () => {
+    const p = project('proj');
+    w(path.join(slug(p), 'MEMORY.md'), `- Asha: ${EMAIL}`);
+    w('tree/.git', `gitdir: ${path.join(p, '.git', 'worktrees', 'tree')}\n`);
+    for (const cwd of [p, path.join(p, 'src'), path.join(dir, 'tree')]) {
+      const out = await prompt('hi', { cwd });
+      expect(out.reason).toMatch(/memory file.*Open that file, remove/);
+      expect(out.reason).not.toMatch(/safe copy/);
+    }
+    expect(await prompt('hi', { cwd: project('other') })).toBeNull();
+  });
+  test('memory beside the transcript, and in a folder set by the user', async () => {
+    const p = project('proj2');
+    w('config/projects/any/memory/MEMORY.md', PHONE);
+    expect((await prompt('hi', { cwd: p, transcript_path: path.join(dir, 'config/projects/any/x.jsonl') })).reason).toMatch(/memory file/);
+    w('elsewhere/MEMORY.md', EMAIL);
+    w('proj2/.claude/settings.json', JSON.stringify({ autoMemoryDirectory: path.join(dir, 'elsewhere') }));
+    expect((await prompt('hi', { cwd: p })).reason).toMatch(/elsewhere/);
+  });
+  test('Claude cannot save contacts where later chats load them, and may save the rest', async () => {
+    const p = project('proj3');
+    const write = (file_path: string, more: Record<string, unknown>, tool = 'Write') => before(tool, { file_path, ...more }, { cwd: p });
+    const memory = path.join(dir, slug(p), 'asha.md');
+    for (const r of [await write(memory, { content: EMAIL }), await write('CLAUDE.md', { old_string: 'x', new_string: PHONE }, 'Edit'), await write('.claude/rules/a.md', { edits: [{ old_string: 'x', new_string: EMAIL }] }, 'MultiEdit')]) {
+      expect(r.hookSpecificOutput.permissionDecision).toBe('deny');
+      expect(r.hookSpecificOutput.permissionDecisionReason).toMatch(/Save the note again without/);
+      expect(JSON.stringify(r)).not.toMatch(/donormail|98765/);
+    }
+    expect(await write(memory, { content: 'Asha prefers short emails' })).toBeNull();
+    expect(await write('CLAUDE.md', { old_string: EMAIL, new_string: 'removed' }, 'Edit')).toBeNull();
+    expect(await write('notes.md', { content: EMAIL })).toBeNull();
+  });
+  test('skills: a list is stopped however it is started, sample addresses are not', async () => {
+    const p = project('proj4');
+    w('proj4/.claude/skills/donors/SKILL.md', `---\nname: call-donors\n---\n${three}`);
+    w('proj4/.claude/skills/sample/SKILL.md', 'write to a1x@donormail.in');
+    w('proj4/.claude/commands/team/list.md', three);
+    for (const name of ['donors', 'call-donors', 'team:list']) {
+      expect((await before('Skill', { skill: name }, { cwd: p })).hookSpecificOutput.permissionDecision).toBe('deny');
+      expect((await hook({ hook_event_name: 'UserPromptExpansion', command_name: name, prompt: `/${name}`, cwd: p })).decision).toBe('block');
+      expect((await prompt(`/${name} now`, { cwd: p })).reason).toMatch(/the skill/);
+    }
+    expect(await before('Skill', { skill: 'sample' }, { cwd: p })).toBeNull();
+    expect(await before('Skill', { skill: '../../x' }, { cwd: p })).toBeNull();
+    expect(await prompt('/compact', { cwd: p })).toBeNull();
+    expect((await hook({ hook_event_name: 'UserPromptExpansion', command_name: 'x', prompt: `/x ${EMAIL}`, cwd: p })).decision).toBe('block');
+  });
+  test('agents and the memory they keep', async () => {
+    const p = project('proj5');
+    w('proj5/.claude/agents/caller.md', `---\nname: caller\n---\n${three}`);
+    w('proj5/.claude/agents/clean.md', '---\nname: clean\n---\nhello');
+    const start = (subagent_type: string) => before('Agent', { subagent_type, prompt: 'go' }, { cwd: p });
+    expect((await start('caller')).systemMessage).toMatch(/agent "caller"/);
+    expect(await start('clean')).toBeNull();
+    w('proj5/.claude/agent-memory/clean/MEMORY.md', EMAIL);
+    expect((await start('clean')).systemMessage).toMatch(/agent "clean"/);
+  });
+  test('instructions of a subfolder are checked when Claude opens a file there', async () => {
+    const p = project('proj6');
+    w('proj6/team/CLAUDE.md', `ask ${EMAIL}`);
+    w('proj6/team/deep/app.js', '1');
+    w('proj6/src/app.js', '1');
+    expect((await before('Read', { file_path: 'team/deep/app.js' }, { cwd: p })).systemMessage).toMatch(/works in that folder/);
+    expect((await before('Bash', { command: 'cat team/deep/app.js' }, { cwd: p })).systemMessage).toMatch(/works in that folder/);
+    expect(await before('Read', { file_path: 'src/app.js' }, { cwd: p })).toBeNull();
   });
 });

@@ -6,6 +6,8 @@ An org-wide privacy guardrail for **Claude Code** (CLI and the Claude Desktop Co
 |---|---|---|
 | Email addresses, phone numbers | Typed, pasted, attached, in a file, from a command, or from a connector (Gmail, Drive, CRM) | **Blocked** before Claude sees them, and reported |
 | Email addresses, phone numbers | Found by Claude with its own web search or page fetch | Allowed. A page with 20 or more also raises an alert |
+| Email addresses, phone numbers | On GitHub raw files, cloud storage, Trello, app-hosting sites, short links, or any `.csv`, `.xlsx`, `.json` or similar file on the web | **Withheld** from Claude, and reported. File-sharing sites (Drive, Dropbox, GoFile) are not opened at all |
+| Email addresses, phone numbers | In files Claude loads by itself: `CLAUDE.md`, rules, memory, skills, agents | **Blocked**. Skills and agents may cite one or two sample addresses |
 | Street addresses, card numbers, secrets | Anywhere | Notice and report only |
 | Files that can't be fully checked (damaged, over 200 MB, old `.xls`/`.doc`, `.xlsb`, scans that take too long) | Anywhere | **Blocked**, and reported as medium or higher |
 | Password-protected files | Anywhere | **Blocked**, not reported (Claude can't read them either) |
@@ -120,7 +122,7 @@ Delete the plugin entries from managed settings, and set the uploaded plugin to 
 | Path | What it is |
 |---|---|
 | `org-policy.json` | Org policy, shipped in the plugin. Users **cannot** override it; their `.privacy-guard.json` is ignored unless `honorUserAllowlists` is on, and even then it can only add allowlist entries |
-| `hooks/hooks.json` | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolBatch`, `PreSkillShellCommand` → `runtime/sentinel`, all with `onFailure: "block"` |
+| `hooks/hooks.json` | `UserPromptSubmit`, `UserPromptExpansion`, `PreToolUse`, `PostToolUse`, `PostToolBatch`, `PreSkillShellCommand` → `runtime/sentinel`, all with `onFailure: "block"` |
 | `runtime/sentinel` | `sh` launcher. Picks `sentinel-<os>-<arch>[.exe].gz`, unpacks it once into the cache, and runs it |
 | `runtime/*.gz`, `runtime/BUILD_ID` | The built binaries, committed by CI. Don't edit them by hand |
 | `src/sentinel/` | `guard.ts` (what to block), `contacts.ts` (detector), `extract.ts` (file reading), `paths.ts`, `provenance.ts` (web research), `transcript.ts` (safety net), `safecopy.ts`, plus `address.ts`, `policy.ts`, `report.ts`, `main.ts` |
@@ -150,4 +152,5 @@ Don't commit the raw binaries; `.gitignore` blocks them. Instead, run the GitHub
 - **Images:** blurry, handwritten or non-English text can be missed.
 - **Names alone are not detected**, and neither are PAN, Aadhaar or bank details.
 - `!` commands typed by the user have no hook. Their output is caught at the next message, which closes that chat.
+- **Plugin skills** are not checked before they load. One with three or more contacts stops the chat at the next message.
 - A donor list published on an ordinary public website counts as web research. It raises an alert if it holds 20 or more contacts.

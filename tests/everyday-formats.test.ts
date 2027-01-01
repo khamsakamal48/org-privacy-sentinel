@@ -48,6 +48,10 @@ describe('found', () => {
     ['quoted-printable', 'EMAIL;ENCODING=QUOTED-PRINTABLE:asha.k=40donor=\nmail.in', 'asha.k@donormail.in'],
   ])('%s', (_n, text, value) => expect(values(text)).toContain(value));
 
+  test('the word before an address is not part of it', () => {
+    expect(values('Many thanks. asha.k@donormail.in')).toEqual(['asha.k@donormail.in']);
+    expect(findContacts('Hello. me@ourteam.in', { allowedValues: ['me@ourteam.in'] })).toEqual([]);
+  });
   test('an address and a number written as one', () => {
     expect(values('asha.k@donormail.in9876501234').sort()).toEqual(['9876501234', 'asha.k@donormail.in']);
   });

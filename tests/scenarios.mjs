@@ -245,6 +245,28 @@ post(B, 'foreign number in a phone field', 'mcp__crm__get', { donor: { phone: '4
 prompt(B, 'pasted list below a sentence', 'Please sort this:\nname,phone\nAsha,4155552671');
 prompt(B, 'at the rate', 'write to asha.k at the rate gmail dot com');
 
+// --- shared links and files Claude loads by itself ---
+const page = (url) => ({ tool_input: { url }, tool_response: { result: `Asha ${EMAIL}`, code: 200, url } });
+for (const u of ['https://raw.githubusercontent.com/me/r/main/d.csv', 'https://b.s3.amazonaws.com/d', 'https://trello.com/b/x', 'https://bit.ly/abc', 'https://www.iitb.ac.in/list.xlsx']) post(B, u, 'WebFetch', null, page(u));
+post(A, 'public page', 'WebFetch', null, page('https://www.iitb.ac.in/contact'));
+pre(B, 'GoFile', 'WebFetch', { url: 'https://gofile.io/d/x', prompt: 'read' });
+const list = 'a1x@donormail.in a2x@donormail.in a3x@donormail.in';
+const proj = path.join(dir, 'proj');
+w(path.join('..', 'home', '.claude', 'projects', proj.replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md'), `- Asha ${EMAIL}`);
+w('proj/a.txt', 'x');
+w('skills/.claude/skills/donors/SKILL.md', list);
+w('skills/.claude/agents/caller.md', `---\nname: caller\n---\n${list}`);
+w('skills/team/CLAUDE.md', EMAIL);
+w('skills/team/app.js', '1');
+const inSkills = { cwd: path.join(dir, 'skills') };
+prompt(B, 'memory file holds a contact', 'hi', { cwd: proj });
+add(B, 'typed skill with a list', { hook_event_name: 'UserPromptExpansion', command_name: 'donors', prompt: '/donors', ...inSkills });
+add(A, 'typed built-in command', { hook_event_name: 'UserPromptExpansion', command_name: 'compact', prompt: '/compact', ...inSkills });
+pre(B, 'list', 'Skill', { skill: 'donors' }, inSkills);
+pre(B, 'list', 'Agent', { subagent_type: 'caller', prompt: 'go' }, inSkills);
+pre(B, 'folder with instructions', 'Read', { file_path: path.join(dir, 'skills', 'team', 'app.js') }, inSkills);
+pre(B, 'contact in CLAUDE.md', 'Write', { file_path: path.join(dir, 'skills', 'CLAUDE.md'), content: EMAIL }, inSkills);
+
 const env = { ...process.env, HOME: path.join(tmp, 'home'), USERPROFILE: path.join(tmp, 'home'), XDG_CACHE_HOME: path.join(tmp, 'cache'), LOCALAPPDATA: path.join(tmp, 'cache'), CLAUDE_PLUGIN_ROOT: root };
 for (const k of Object.keys(env)) if (k.startsWith('SENTINEL_') || k === 'CLAUDE_CONFIG_DIR') delete env[k];
 

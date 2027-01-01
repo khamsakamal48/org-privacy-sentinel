@@ -406,7 +406,7 @@ describe('the plugin is not presented as optional', () => {
     const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf-8')).hooks;
     expect(hooks.SessionStart[0].hooks[0].command).toContain('session-note.json');
     expect(hooks.SessionStart[0].hooks[1].async).toBe(true);
-    for (const e of ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolBatch', 'PreSkillShellCommand']) expect(hooks[e][0].hooks[0].onFailure).toBe('block');
+    for (const e of ['UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PostToolUse', 'PostToolBatch', 'PreSkillShellCommand']) expect(hooks[e][0].hooks[0].onFailure).toBe('block');
   });
 });
 

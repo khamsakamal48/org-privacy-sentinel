@@ -30,6 +30,18 @@
         ]
       }
     ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/runtime/sentinel\"",
+            "timeout": 90,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
     "PreSkillShellCommand": [
       {
         "hooks": [

@@ -357,8 +357,12 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
 
   const scan = (raw: string, depth: number, shown = false): void => {
     const text = shown ? raw : normalise(raw);
+    const plain = new Set<string>();
     if (text.includes('@')) {
-      for (const m of text.matchAll(EMAIL)) addEmail(m[0]);
+      for (const m of text.matchAll(EMAIL)) {
+        addEmail(m[0]);
+        plain.add(m[0].toLowerCase());
+      }
       for (const m of text.matchAll(EMAIL_THEN_NUMBER)) { addEmail(m[1]); addIndian(m[2]); }
     }
     if (/@|\bat\b|[^a-z]at[^a-z]/i.test(text)) {
@@ -369,6 +373,8 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
           const handle = /^\S+$/.test(m[1]) && m[1].length > 3 && /[._\d]/.test(m[1]) && /[a-z]/i.test(m[1]);
           if (!(/rate/i.test(m[2]) ? /[a-z]/i.test(m[3]) : handle && MAILBOX.test(m[3]))) continue;
         }
+        // "Thanks. asha@site.in" is one address, not also "thanks.asha@site.in".
+        if (m[2] === '@' && /\s/.test(m[1]) && plain.has(`${m[1].split(/\s+/).pop()}@${m[3]}${m[4]}${m[5]}`.toLowerCase())) continue;
         const squash = (s: string) => s.replace(new RegExp(DOT, 'gi'), '.');
         addEmail(`${squash(m[1])}@${squash(m[3])}.${m[5]}`);
       }

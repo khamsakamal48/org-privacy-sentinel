@@ -10,12 +10,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getCacheDir } from '../hook/setup.js';
 import { Contact } from './contacts.js';
-import { WEB_TOOLS, isCommandTool, remember } from './provenance.js';
+import { SAMPLE_LIMIT } from './loaded.js';
+import { WEB_TOOLS, isCommandTool, isSharedData, remember } from './provenance.js';
 
 /** Transcript attachments that carry user content (others describe the environment). */
 const CONTENT_ATTACHMENT = /file|pdf|image|memory|selected|edit|resource|queued|output|paste|notebook|diagnostic/i;
-/** Injected instructions (skills) may cite a sample address; a list of them is data. */
-const META_THRESHOLD = 5;
 
 interface State { offset: number; web: string[]; /** Calls of command tools. */ commands?: string[]; tainted: boolean }
 
@@ -72,7 +71,9 @@ export function checkTranscript(p: string | undefined, session: string | undefin
       const content = row.message?.content;
       if (Array.isArray(content)) for (const b of content) {
         if (b?.type !== 'tool_use') continue;
-        if (WEB_TOOLS.has(b.name)) web.add(b.id);
+        if (WEB_TOOLS.has(b.name)) {
+          if (!(b.input?.url && isSharedData(String(b.input.url)))) web.add(b.id);
+        }
         else if (isCommandTool(String(b.name))) commands.add(b.id);
       }
     } else if (row.type === 'attachment') {
@@ -83,7 +84,7 @@ export function checkTranscript(p: string | undefined, session: string | undefin
       for (const b of blocks) {
         const hits = find(strings(b?.type === 'tool_result' ? b.content : b).join('\n'), b?.type === 'tool_result' && commands.has(b.tool_use_id));
         if (b?.type === 'tool_result' && web.has(b.tool_use_id)) remember(session, hits);
-        else if (!row.isMeta || hits.length >= META_THRESHOLD) found.push(...hits);
+        else if (!row.isMeta || hits.length >= SAMPLE_LIMIT) found.push(...hits);
       }
     }
   }
