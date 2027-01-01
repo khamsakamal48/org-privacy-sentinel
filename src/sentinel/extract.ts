@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
+import { foldedRun } from './base64.js';
 
 export type RawBytes = 'plain' | 'packed';
 
@@ -106,7 +107,7 @@ export function largeTextPieces(p: string, minBytes = MAX_SCAN_BYTES, chunkBytes
   let encoding = 'utf-8';
   try {
     head = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0));
-    const container = head.subarray(0, 1024).includes('%PDF-') || isImage(head) || starts(head, 0x50, 0x4b) || starts(head, 0x1f, 0x8b) || starts(head, 0xd0, 0xcf, 0x11, 0xe0);
+    const container = head.subarray(0, 1024).includes('%PDF-') || isImage(head) || starts(head, 0x50, 0x4b) || starts(head, 0x1f, 0x8b) || starts(head, 0xd0, 0xcf, 0x11, 0xe0) || isTar(head) || isMail(head);
     if (container || decodeText(head) === null) {
       fs.closeSync(fd);
       return null;
@@ -173,6 +174,87 @@ export function isImage(b: Buffer): boolean {
   );
 }
 
+/** Files that are read by their own reader, never as text. */
+export function isContainer(b: Buffer): boolean {
+  return isImage(b) || b.subarray(0, 1024).includes('%PDF-') || starts(b, 0x50, 0x4b, 3, 4) || starts(b, 0x1f, 0x8b, 8) || starts(b, 0xd0, 0xcf, 0x11, 0xe0);
+}
+
+/** A saved email or mailbox: attachments sit inside it as encoded text, so it is never read in pieces. */
+function isMail(head: Buffer): boolean {
+  return /^(?:From |(?:Return-Path|Received|Delivered-To|MIME-Version|Message-ID|From|To|Subject|Date|X-[\w-]+):[ \t])/i.test(head.subarray(0, 200).toString('latin1').trimStart());
+}
+
+// Base64 of: PDF, PNG, JPEG, GIF, WebP, zip/Office, gzip, old Office.
+const EMBEDDED = /(?<![A-Za-z0-9+/])(?:JVBERi0|iVBORw0KGg|\/9j\/|R0lGOD|UklGR|UEsDB|H4sIA|0M8R4KGx)/g;
+/** Smaller pictures are icons. */
+const MIN_PICTURE = 2000;
+
+/** Files carried inside text as base64: email attachments, pictures in web pages and notebooks. */
+export function embeddedFiles(text: string): Buffer[] {
+  const out: Buffer[] = [];
+  const re = new RegExp(EMBEDDED.source, 'g');
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const { data, end } = foldedRun(text, m.index);
+    re.lastIndex = Math.max(end, re.lastIndex); // a later line may look like a start
+    if (data.length < 150) continue;
+    const b = Buffer.from(data, 'base64');
+    if (isContainer(b) && (b.length >= MIN_PICTURE || !isImage(b))) out.push(b);
+  }
+  return out;
+}
+
+async function withEmbedded(text: string, depth: number, opts: ExtractOptions): Promise<Extracted> {
+  const files = embeddedFiles(text);
+  if (!files.length) return { status: 'ok', text };
+  const progress = new Progress(opts);
+  const parts = [text];
+  const tables = [text];
+  progress.add(text);
+  let failure = '';
+  for (const f of files) {
+    if (progress.canStop(files.length > MANY)) return { status: 'ok', text: parts.join('\n'), view: text, tables, partial: true };
+    if (progress.outOfTime()) { failure ||= 'there was not enough time to check every picture or attachment inside it'; break; }
+    const inner = await extractBuffer(f, '', depth + 1, opts);
+    if (inner.text) { parts.push(inner.text); progress.add(inner.text); }
+    if (inner.status !== 'opaque' && inner.tables) tables.push(...inner.tables);
+    if (inner.status === 'unscannable') failure ||= `a picture or attachment inside it: ${inner.reason}`;
+  }
+  const all = parts.join('\n');
+  return failure ? { status: 'unscannable', reason: failure, text: all, tables } : { status: 'ok', text: all, view: text, tables };
+}
+
+/** The header of a .tar entry carries a checksum of itself. */
+function isTar(b: Buffer, at = 0): boolean {
+  if (b.length < at + 512 || b[at] === 0) return false;
+  const want = parseInt(b.subarray(at + 148, at + 156).toString('latin1').replace(/\0/g, ' ').trim(), 8);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : b[at + i];
+  return sum === want;
+}
+
+async function extractTar(b: Buffer, depth: number, opts: ExtractOptions): Promise<Extracted> {
+  const progress = new Progress(opts);
+  const parts: string[] = [];
+  const tables: string[] = [];
+  let failure = '';
+  let count = 0;
+  for (let at = 0; at + 512 <= b.length && b[at] !== 0; ) {
+    const size = parseInt(b.subarray(at + 124, at + 136).toString('latin1').replace(/\0/g, ' ').trim() || '0', 8);
+    if (!isTar(b, at) || !Number.isFinite(size) || at + 512 + size > b.length) { failure ||= 'the archive is damaged or in an unsupported format'; break; }
+    if (++count > MAX_ENTRIES) { failure ||= 'the archive holds too many files to check'; break; }
+    if (progress.canStop()) return { status: 'ok', text: parts.join('\n'), tables, partial: true };
+    if (progress.outOfTime()) { failure ||= 'there was not enough time to check everything inside it'; break; }
+    const name = b.subarray(at, at + 100).toString('utf-8').replace(/\0.*$/s, '');
+    const inner = await extractBuffer(b.subarray(at + 512, at + 512 + size), path.extname(name).slice(1).toLowerCase(), depth + 1, opts);
+    for (const t of [name, inner.text ?? '']) if (t) { parts.push(t); progress.add(t); }
+    if (inner.status === 'unscannable') failure ||= `"${path.basename(name)}" inside it: ${inner.reason}`;
+    tables.push(...((inner.status !== 'opaque' && inner.tables) || (inner.text ? [inner.text] : [])));
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  const text = parts.join('\n');
+  return failure ? { status: 'unscannable', reason: failure, text, tables } : { status: 'ok', text, tables };
+}
+
 export async function extractBuffer(b: Buffer, ext = '', depth = 0, opts: ExtractOptions = {}): Promise<Extracted> {
   if (b.length === 0) return { status: 'ok', text: '' };
   if (depth > 4) return unscannable('it has too many archives nested inside each other');
@@ -192,8 +274,9 @@ export async function extractBuffer(b: Buffer, ext = '', depth = 0, opts: Extrac
     // real, while seeing none proves nothing.
     return { status: 'unscannable', reason: 'it is an old-format or password-protected Office file (save it as .xlsx, .docx or .pptx without a password)', raw: 'plain', text: readableStrings(b) };
   }
+  if (isTar(b)) return extractTar(b, depth, opts);
   const text = decodeText(b);
-  if (text !== null) return { status: 'ok', text };
+  if (text !== null) return withEmbedded(text, depth, opts);
   if (DATA_CONTAINER_EXT.has(ext) || /^(?:SQLite format 3|PAR1|Rar!|7z\xbc\xaf|BZh|\xfd7zXZ|ORC|Obj\x01|BM)/.test(b.subarray(0, 16).toString('latin1')) || b.subarray(4, 8).toString('latin1') === 'ftyp') {
     return { status: 'unscannable', reason: 'its format cannot be checked (.csv and .xlsx files can be)', raw: PACKED.test(b.subarray(0, 8).toString('latin1')) ? 'packed' : 'plain', text: readableStrings(b) };
   }
@@ -209,6 +292,12 @@ function readableStrings(b: Buffer): string {
 
 /** Text in UTF-8, UTF-16 (with or without BOM) or a legacy single-byte encoding; null if binary. */
 export function decodeText(b: Buffer): string | null {
+  const wide = starts(b, 0xff, 0xfe, 0, 0) ? 'readUInt32LE' : starts(b, 0, 0, 0xfe, 0xff) ? 'readUInt32BE' : null;
+  if (wide) {
+    const out: string[] = [];
+    for (let i = 4; i + 4 <= b.length; i += 4) { const c = b[wide](i); out.push(c <= 0x10ffff ? String.fromCodePoint(c) : '\n'); }
+    return out.join('');
+  }
   if (starts(b, 0xff, 0xfe)) return b.subarray(2).toString('utf16le');
   if (starts(b, 0xfe, 0xff)) return Buffer.from(b.subarray(2, b.length - (b.length % 2))).swap16().toString('utf16le');
   const sample = b.subarray(0, 8192);
@@ -410,6 +499,8 @@ async function extractZip(buf: Buffer, depth: number, opts: ExtractOptions): Pro
   add(entries.map((e) => e.name).join('\n'));
   // One part that cannot be read does not hide what is in the others.
   let failure = files.some((e) => e.encrypted) ? 'part of it is password-protected' : '';
+  if (files.some((e) => /^xl\/workbook\.bin$/i.test(e.name))) failure ||= 'numbers in an .xlsb workbook cannot be checked (save it as .xlsx)';
+  if (files.some((e) => /\.iwa$/i.test(e.name))) failure ||= 'Apple Numbers, Pages and Keynote files cannot be checked (export it as .xlsx, .docx or .pptx)';
   const result = (partial = false): Extracted => {
     const text = parts.join('\n');
     const t = tables.length ? { tables } : {};

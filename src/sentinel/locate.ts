@@ -4,7 +4,8 @@
  */
 import { lineLooksLikeAddress } from './address.js';
 import { Contact, columnNumbers, findContacts } from './contacts.js';
-import { columnLetter, readTable, safeColumnName } from './table.js';
+import { cellPhones } from './labelled.js';
+import { columnLetter, holdsPhones, readTable, safeColumnName } from './table.js';
 
 export interface Location {
   type: string;
@@ -36,7 +37,7 @@ export function locate(tables: string[], contacts: Contact[], addresses: boolean
   const deadline = Date.now() + budgetMs;
   const wanted = new Set(contacts.map((c) => c.kind + c.value));
   const found = new Map<string, Location>();
-  const numbers = columnNumbers(tables);
+  const numbers = { ...columnNumbers(tables), listed: new Set<string>() }; // cells are judged one at a time
   let stopped = false;
   tables.forEach((text, t) => {
     const table = readTable(text);
@@ -51,9 +52,14 @@ export function locate(tables: string[], contacts: Contact[], addresses: boolean
       l.cells++;
       if (l.rows.length < MAX_ROWS) l.rows.push(row);
     };
+    const phones = table.header.map(holdsPhones);
     for (const { cells, row } of table.rows()) {
       if (row % 256 === 0 && Date.now() > deadline) { stopped = true; break; }
       cells.forEach((cell, i) => {
+        if (phones[i] && wanted.size && cellPhones(cell).length) {
+          add('Phone Number', i, row, shapeOf(cell));
+          return;
+        }
         if (cell.length < 8) return;
         if (wanted.size && MAYBE_CONTACT.test(cell)) {
           const kinds = new Set(findContacts(cell, { columns: () => numbers }).filter((c) => wanted.has(c.kind + c.value)).map((c) => c.kind));

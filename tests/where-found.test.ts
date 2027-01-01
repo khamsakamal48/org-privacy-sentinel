@@ -50,7 +50,7 @@ describe('amounts and order numbers are not phones', () => {
   });
   test('safe copy keeps amounts and replaces phones', () => {
     const out = replaceContacts('Name,Amount,Mobile\nAsha,641.0256410,987.6501234\nRavi,64102.56410,PO No 9812345670\nMeena,5,9876501234.0', () => 'CODE');
-    expect(out).toBe('Name,Amount,Mobile\nAsha,641.0256410,CODE\nRavi,64102.56410,PO No 9812345670\nMeena,5,CODE.0');
+    expect(out).toBe('Name,Amount,Mobile\nAsha,641.0256410,CODE\nRavi,64102.56410,PO No 9812345670\nMeena,5,CODE');
   });
 });
 

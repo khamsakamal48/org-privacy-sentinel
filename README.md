@@ -7,10 +7,11 @@ An org-wide privacy guardrail for **Claude Code** (CLI and the Claude Desktop Co
 | Email addresses, phone numbers | Typed, pasted, attached, in a file, from a command, or from a connector (Gmail, Drive, CRM) | **Blocked** before Claude sees them, and reported |
 | Email addresses, phone numbers | Found by Claude with its own web search or page fetch | Allowed. A page with 20 or more also raises an alert |
 | Street addresses, card numbers, secrets | Anywhere | Notice and report only |
-| Files that can't be fully checked (damaged, over 200 MB, old `.xls`/`.doc`, scans that take too long) | Anywhere | **Blocked**, and reported as medium or higher |
+| Files that can't be fully checked (damaged, over 200 MB, old `.xls`/`.doc`, `.xlsb`, scans that take too long) | Anywhere | **Blocked**, and reported as medium or higher |
 | Password-protected files | Anywhere | **Blocked**, not reported (Claude can't read them either) |
 
-- **File types read:** text, CSV, JSON, HTML, Excel, Word, PowerPoint, OpenDocument, PDF (including scans), ZIP, GZIP, and PNG, JPEG, WebP, GIF and TIFF images. The type is detected from the content, so renaming a file changes nothing.
+- **File types read:** text, CSV, JSON, HTML, Excel, Word, PowerPoint, OpenDocument, PDF (including scans), ZIP, GZIP, and PNG, JPEG, WebP, GIF and TIFF images. Files inside other files are read too: email attachments (`.eml`), pictures in web pages and notebooks, and `.tar`. The type is detected from the content, so renaming a file changes nothing. `.xlsb` and Apple Numbers, Pages and Keynote files are blocked: save them as `.xlsx`, `.docx` or `.pptx`.
+- **Phone numbers without a usual shape** (foreign numbers without `+`, landlines without the leading 0) count only after a label such as "phone:" or in a phone column. On their own they could be any number, so they are not blocked.
 - **Working copies:** Claude is told to save its own copies of data as `.csv` or `.xlsx`. Pickle, Parquet and similar formats cannot be checked, so they are always stopped. Amounts inside them are not reported as phone numbers.
 - **Safe copy:** type `safe copy "C:\\path\\donors.xlsx"` in the chat. It is handled on the laptop and never reaches Claude. Emails and phones become codes (`EMAIL_0001`). **Names and postal addresses stay in.** The code list is saved next to it as `*.PRIVATE-KEY-do-not-share.csv`.
 - **n8n only receives masked reports.** The decision is made on the laptop, so if n8n is down, clean chats continue, donor data is still blocked, and reports are queued.

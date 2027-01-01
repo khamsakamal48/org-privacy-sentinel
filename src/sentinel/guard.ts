@@ -7,9 +7,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { AddressScan, scanAddresses } from './address.js';
 import { ColumnNumbers, Contact, MAX_CONTACTS, columnNumbers, findContacts, lazy } from './contacts.js';
-import { EXTRACT_MS, RawBytes, TextPiece, extractBuffer, extractFile, isImage, largeTextPieces } from './extract.js';
+import { EXTRACT_MS, RawBytes, TextPiece, extractBuffer, embeddedFiles, extractFile, isContainer, isImage, largeTextPieces } from './extract.js';
 import { filesForCommand, findPaths, isContentFile } from './paths.js';
 import { OrgPolicy } from './policy.js';
+import { holdsPhones } from './table.js';
 import { AUTHORING_TOOLS, WEB_TOOLS, dropKnown, isCommandTool, privateUrlReason, remember } from './provenance.js';
 import { claudeAccountEmail } from './report.js';
 import { checkTranscript } from './transcript.js';
@@ -255,11 +256,12 @@ export class Guard {
     if (contacts.length) return { block: { what, contacts, text, source: 'tool_output' }, web: [] };
     if (tool !== 'Read') {
       // Screenshots and other pictures returned by connectors. (Read was checked before it ran.)
-      for (const img of images) {
-        const x = Date.now() - this.started > TIME_BUDGET_MS ? { status: 'unscannable' as const, reason: 'there was not enough time to check every image' } : await extractBuffer(img);
-        if (x.status === 'unscannable') return { block: { what: `an image in ${what}`, contacts: [], source: 'tool_output', unscannable: x.reason }, web: [] };
-        const c = this.supplied(x.text);
-        if (c.length) return { block: { what: `an image in ${what}`, contacts: c, source: 'tool_output' }, web: [] };
+      for (const img of [...images, ...embeddedFiles(text)]) {
+        const where = `${isImage(img) ? 'an image' : 'an attachment'} in ${what}`;
+        const x = Date.now() - this.started > TIME_BUDGET_MS ? { status: 'unscannable' as const, reason: 'there was not enough time to check every image and attachment' } : await extractBuffer(img);
+        if (x.status === 'unscannable') return { block: { what: where, contacts: [], source: 'tool_output', unscannable: x.reason }, web: [] };
+        const c = this.supplied(x.text, x.status === 'ok' ? x.tables : undefined);
+        if (c.length) return { block: { what: where, contacts: c, source: 'tool_output' }, web: [] };
       }
     }
     return { block: null, web: [] };
@@ -275,27 +277,28 @@ export class Guard {
   }
 }
 
-/** All strings in a value, with base64 images split out. */
+/** All strings in a value, with files carried as base64 split out. */
 export function collect(value: unknown): { text: string; images: Buffer[] } {
   const parts: string[] = [];
   const images: Buffer[] = [];
-  const visit = (v: unknown, depth: number): void => {
+  // `phone`: the value of a field such as "phone", which then names the number.
+  const visit = (v: unknown, depth: number, phone = false): void => {
     if (v === null || v === undefined || depth > 12) return;
     if (typeof v === 'string') {
       if (v.length > 200 && /^(?:data:image\/[\w+.-]+;base64,)?[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(v.slice(0, 200) + v.slice(-4))) {
         const b = Buffer.from(v.replace(/^data:[^,]*,/, ''), 'base64');
-        if (isImage(b)) {
+        if (isContainer(b)) {
           images.push(b);
           return;
         }
       }
-      parts.push(v);
+      parts.push(phone && v.length <= 60 ? `phone: ${v}` : v);
       // Connectors often return JSON inside a string, with \u0040 for "@".
-    } else if (typeof v === 'number') parts.push(String(v));
-    else if (Array.isArray(v)) v.forEach((x) => visit(x, depth + 1));
+    } else if (typeof v === 'number') parts.push(phone ? `phone: ${v}` : String(v));
+    else if (Array.isArray(v)) v.forEach((x) => visit(x, depth + 1, phone));
     else if (typeof v === 'object') for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
       if (k.includes('@') || /\d{8}/.test(k)) parts.push(k);
-      visit(x, depth + 1);
+      visit(x, depth + 1, holdsPhones(k));
     }
   };
   visit(value, 0);

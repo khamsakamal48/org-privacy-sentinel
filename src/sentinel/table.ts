@@ -22,6 +22,19 @@ const words = (header: string): string[] => header.replace(/([a-z])([A-Z])/g, '$
 export const isPhoneColumn = (h: string): boolean => words(h).some((w) => PHONE_WORDS.has(w) || /^(?:phone|mobile)/.test(w));
 export const isMoneyColumn = (h: string): boolean => !isPhoneColumn(h) && words(h).some((w) => MONEY_WORDS.has(w));
 
+/** Words that make "phone ..." something else: "Phone Type", "Mobile Revenue", "Last Contact Date". */
+const NOT_NUMBERS = new Set([
+  'id', 'ids', 'date', 'type', 'count', 'counts', 'status', 'time', 'verified', 'valid', 'person', 'name', 'names', 'calls', 'bill', 'bills', 'revenue', 'sales', 'users', 'units', 'brand', 'model',
+  'plan', 'version', 'minutes', 'duration', 'usage', 'extension', 'ext', 'score', 'rate', 'year', 'source', 'by', 'owner', 'email', 'address', 'title', 'price', 'budget', 'spend', 'views', 'visits', 'sessions', 'share',
+]);
+/** Is this the heading of a column that holds phone numbers? Stricter than isPhoneColumn, because any number below it counts. */
+export function holdsPhones(header: string): boolean {
+  const w = words(header);
+  if (!w.length || w.length > 7 || w.some((x) => NOT_NUMBERS.has(x) || MONEY_WORDS.has(x))) return false;
+  if (w.some((x) => /^(?:phone|mobile|telephone|whatsapp|landline)/.test(x) || x === 'mob' || x === 'tel' || x === 'ph' || x === 'fax')) return true;
+  return w.some((x) => x === 'contact' || x === 'contacts' || x === 'cell') && (w.length === 1 || w.some((x) => /^(?:no|nos|num|number|numbers)$/.test(x)));
+}
+
 /** Column name if it is clearly a heading; null when it could be someone's data (a file without a header row). */
 export function safeColumnName(header: string | undefined): string | null {
   const h = (header ?? '').trim();

@@ -13,6 +13,8 @@ import { RESERVED_EMAIL_DOMAINS } from '../scanner/engine.js';
 import { isNonPersonalAddress } from '../scanner/detectors.js';
 import { isValidIndianMobile, isValidPhone } from '../scanner/pii.js';
 import type { RawBytes } from './extract.js';
+import { base64Runs } from './base64.js';
+import { PHONE_WORD, columnPhones, labelledPhones } from './labelled.js';
 import { isMoneyColumn, isPhoneColumn, readTable } from './table.js';
 
 export type ContactKind = 'email' | 'phone';
@@ -73,6 +75,8 @@ export function normalise(text: string): string {
       .replace(/&period;/gi, '.');
   }
   if (t.includes('%40')) t = t.replace(/%40/g, '@').replace(/%2b/gi, '+').replace(/%20/g, ' ');
+  // Saved emails and contact cards say so when they write "@" as "=40".
+  if (/quoted-printable/i.test(t)) t = t.replace(/=\r?\n/g, '').replace(/=([2-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
   if (t.includes('\\')) t = t.replace(/\\[ux]\{?(00)?40\}?/gi, '@').replace(/\\@/g, '@');
   return t;
 }
@@ -86,8 +90,13 @@ function safeCodePoint(n: number, fallback: string): string {
 // Letters of any script are allowed: internationalised addresses are still addresses.
 const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+'-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}(?:\p{L}{2,24}|xn--[a-z0-9-]{2,30})(?![\p{L}\p{N}-])/gu;
 
+/** A number typed straight after an address: "asha@site.in9876501234". */
+const EMAIL_THEN_NUMBER = /(?<![\p{L}\p{N}._%+-])([\p{L}\p{N}._%+'-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}(?:com|in|org|net|edu|co|gov|ac|io|info))(\+?\d{6,15})(?![\p{L}\p{N}])/giu;
+/** "asha.k at gmail.com" is an address; "sold at amazon.in" is not. */
+const MAILBOX = /^(?:gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|rediffmail|icloud|protonmail|proton|aol|zoho|msn)$/i;
+
 const COMMON_TLD = '(?:com|in|org|net|edu|co|gov|ac|io|info|us|uk|me|biz|ai|app|dev|nic|mil|sg|ae|au|ca|de|fr|nz|eu)';
-const AT = '(?:\\s{0,3}[\\[({<|*_-]{1,2}\\s{0,3}(?:at|@)\\s{0,3}[\\])}>|*_-]{1,2}\\s{0,3}|\\s{0,3}@\\s{0,3}|\\s{1,3}at\\s{1,3})';
+const AT = '(?:\\s{0,3}[\\[({<|*_-]{1,2}\\s{0,3}(?:at|@)\\s{0,3}[\\])}>|*_-]{1,2}\\s{0,3}|\\s{0,3}@\\s{0,3}|\\s{1,3}at\\s{1,3}the\\s{1,3}rate(?:\\s{1,3}of)?\\s{1,3}|\\s{1,3}at\\s{1,3})';
 const DOT = '(?:\\s{0,3}[\\[({<|*_-]{1,2}\\s{0,3}(?:dot|\\.)\\s{0,3}[\\])}>|*_-]{1,2}\\s{0,3}|\\s{0,3}\\.\\s{0,3}|\\s{1,3}dot\\s{1,3})';
 const LOOSE_EMAIL = new RegExp(
   `(?<![A-Za-z0-9._%+-])([A-Za-z0-9_%+-]{1,40}(?:${DOT}[A-Za-z0-9_%+-]{1,40}){0,3})(${AT})([A-Za-z0-9-]{1,40}(?:${DOT}[A-Za-z0-9-]{1,40}){0,3}?)(${DOT})(${COMMON_TLD})(?![A-Za-z0-9])`,
@@ -122,7 +131,7 @@ const SPACED_DIGITS = /(?<![A-Za-z0-9]|\d[ .,_\-/*|])\+?\d(?:[ .,_\-/*|]{1,3}\d)
 const IN_PLUS = new RegExp(`(?<![A-Za-z0-9])\\(?${PLUS_PREFIX.replace('?91', '91')}\\)?(?:[ .\\-/()]{0,2}\\d){10}(?!\\d)`, 'g');
 /** Landlines: STD code with its leading 0 (or +91) and a separator, or the code in brackets. */
 const IN_LANDLINE = new RegExp(
-  `${NOT_BEFORE}(?:\\(0\\d{2,4}\\)[ -]{0,2}|0\\d{2,4}[ -]{1,2})[2-7]\\d{2,3}[ -]?\\d{3,4}${NOT_AFTER}`,
+  `${NOT_BEFORE}(?:\\(0\\d{2,4}\\)[ -]{0,2}|0\\d{2,4}(?:[ -]{1,2}| [-/] |[./]))[2-7]\\d{2,3}[ .-]?\\d{3,4}${NOT_AFTER}`,
   'g'
 );
 const INTERNATIONAL = /(?<![A-Za-z0-9])(?:\+|00)[1-9](?:[ .\-/()]{0,2}\d){7,14}(?!\d)/g;
@@ -130,6 +139,18 @@ const US_FORMAT = /(?<![\w.-])(?:\+?1[ .-]?)?(?:\(\d{3}\)[ ]?|\d{3}[ .-])\d{3}[ 
 /** "ph9876501234", "mob:98765...": a label glued to the number. */
 const LABELLED = /(?:ph|phone|mob|mobile|tel|cell|call|contact|whatsapp|wa|no|num|number|m|p|t)[ \t:=.#_"'-]{0,4}((?:\+?91|0)?[6-9]\d{9})(?!\d)/gi;
 const LABELLED_LANDLINE = /(?:ph|phone|tel|telephone|landline|office|residence|fax)[ \t:=.#_"'-]{1,4}(0\d{10})(?!\d)/gi;
+/** Less usual groupings, always with one kind of gap and never inside a row of numbers. "7123 12 2024" ends in a year. */
+const ODD_GROUPS =
+  /(?<![A-Za-z0-9+.]|\d[ .,\-/\t]{1,3})(?:(?:\+?91|0)[ -])?(?:[6-9]\d{4}([ -])(?:\d{3}\1\d{2}|\d{2}\1\d{3})|[6-9]\d{3}([ -])(?:\d{4}\2\d{2}|\d{2}\2(?!(?:19|20)\d\d)\d{4})|[6-9]\d{6}[ -]\d{3})(?![A-Za-z0-9])(?![ .,\-/\t]{1,3}\d)/g;
+/** "98765, 01234": amounts do not start with 0. */
+const COMMA_SPLIT = /(?<![\w.+-]|\d[ ,]{1,2}|\b(?:zip|zips|codes?) )[6-9]\d{4}, 0\d{4}(?![\w]|[.,] ?\d)/g;
+/** Two halves with a comma or a line break between them, after +91 or a label. */
+const TWO_HALVES = new RegExp(`(?:\\+91[ -]?|${PHONE_WORD}[ \\t:=.#-]{0,4})([6-9]\\d{4})(?:[ ]?,[ ]?|[ -]?\\r?\\n[ \\t]*)(\\d{5})(?!\\d)`, 'gi');
+/** "Asha9876501234". Words that start an id are left out. */
+const AFTER_NAME = /(?<![A-Za-z0-9_\-/=&?.])(?!(?:Order|Invoice|Receipt|Ref|Reference|Txn|Transaction|Account|Item|Id|User|Case|Ticket|Image|Img|File|Screenshot|Donor|Gift|Test|Build|Batch|Product|Serial)\d)([A-Z][a-z]{2,20})((?:\+?91)?[6-9]\d{9})(?![A-Za-z0-9])/g;
+const BEFORE_NAME = /(?<![\w.+\-/=&?])((?:\+?91|0)?[6-9]\d{9})([A-Z][a-z]{2,20})(?![A-Za-z0-9])/g;
+/** "91-22-25767890" */
+const LANDLINE_91 = /(?<![\w.+-])(?:\+?91)-\(?0?([1-8]\d{1,3})\)?-([2-7]\d{2,3}[ -]?\d{3,4})(?![\w-])/g;
 /** Spreadsheet number formats: 9876501234.0 and 9.876501234E9. */
 const FLOAT_PHONE = /(?<![\w.+-])((?:91)?[6-9]\d{9})\.0{1,2}(?!\d)/g;
 const SCI_PHONE = /(?<![\w.+-])([6-9])\.(\d{7,9})[eE]\+?0?9(?!\d)/g;
@@ -137,11 +158,12 @@ const SCI_PHONE = /(?<![\w.+-])([6-9])\.(\d{7,9})[eE]\+?0?9(?!\d)/g;
 // --- numbers that only look like phones --------------------------------------
 
 /** Numbers with one dot, by the kind of column they sit in. */
-export interface ColumnNumbers { money: Set<string>; phone: Set<string> }
+export interface ColumnNumbers { money: Set<string>; phone: Set<string>; /** Every number in a phone column, digits only. */ listed: Set<string> }
 
 export function columnNumbers(tables: string[]): ColumnNumbers {
-  const out: ColumnNumbers = { money: new Set(), phone: new Set() };
+  const out: ColumnNumbers = { money: new Set(), phone: new Set(), listed: new Set() };
   for (const text of tables) {
+    for (const p of columnPhones(text)) out.listed.add(p.digits);
     const table = readTable(text);
     if (!table) continue;
     const kinds = table.header.map((h) => (isPhoneColumn(h) ? out.phone : isMoneyColumn(h) ? out.money : null));
@@ -264,9 +286,17 @@ function spelledDigits(s: string): string {
   return out;
 }
 
+/** Formatting inside a line: "asha@<b>site.in</b>". */
+const INLINE_TAG = /<\/?(?:b|i|u|s|a|em|strong|span|font|small|mark|sub|sup|wbr|code|tt)(?:\s[^<>]{0,500})?\/?>|<!--[^<>]{0,200}-->/gi;
+/** The text as shown, without formatting. Two elements side by side ("<b>61234</b> <b>54321</b>") stay apart. */
+function withoutTags(t: string): string | null {
+  if (!/<[a-z!/]/i.test(t)) return null;
+  const view = t.replace(/<\/(?:b|i|u|s|a|em|strong|span|font|small|mark|code|tt)>\s*<(?:b|i|u|s|a|em|strong|span|font|small|mark|code|tt)(?:\s[^<>]{0,500})?>/gi, '\n').replace(INLINE_TAG, '');
+  return view === t ? null : view;
+}
+
 // --- encoded blobs ----------------------------------------------------------
 
-const BASE64 = /(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{12,200000}={0,2}(?![A-Za-z0-9+/_=-])/g;
 const HEX = /(?<![0-9A-Za-z])(?:[0-9a-f]{2}[ :]?){10,100000}(?![0-9A-Za-z])/gi;
 const MAX_BLOBS = 2000;
 
@@ -284,9 +314,12 @@ function printable(buf: Buffer): string | null {
 function decodedBlobs(text: string): string[] {
   const out: string[] = [];
   let n = 0;
-  for (const m of text.matchAll(BASE64)) {
+  for (const run of base64Runs(text)) {
     if (++n > MAX_BLOBS) break;
-    const s = printable(Buffer.from(m[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64'));
+    const plain = (r: string): string => r.replace(/-/g, '+').replace(/_/g, '/');
+    // The start is enough to tell a picture from text.
+    if (!printable(Buffer.from(plain(run.slice(0, 800)), 'base64'))) continue;
+    const s = printable(Buffer.from(plain(run), 'base64'));
     if (s) out.push(s);
   }
   n = 0;
@@ -322,13 +355,20 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
     if (isValidIndianMobile(raw)) add('phone', canonicalPhone(raw));
   };
 
-  const scan = (raw: string, depth: number): void => {
-    const text = normalise(raw);
-    if (text.includes('@')) for (const m of text.matchAll(EMAIL)) addEmail(m[0]);
+  const scan = (raw: string, depth: number, shown = false): void => {
+    const text = shown ? raw : normalise(raw);
+    if (text.includes('@')) {
+      for (const m of text.matchAll(EMAIL)) addEmail(m[0]);
+      for (const m of text.matchAll(EMAIL_THEN_NUMBER)) { addEmail(m[1]); addIndian(m[2]); }
+    }
     if (/@|\bat\b|[^a-z]at[^a-z]/i.test(text)) {
       for (const m of text.matchAll(LOOSE_EMAIL)) {
         // Bare words ("meet at cafe dot com") need the dot spelled out too.
-        if (/^\s+at\s+$/i.test(m[2]) && !/dot/i.test(m[4])) continue;
+        if (/^\s+at\s/i.test(m[2]) && !/dot/i.test(m[4])) {
+          if (/\s/.test(m[4])) continue;
+          const handle = /^\S+$/.test(m[1]) && m[1].length > 3 && /[._\d]/.test(m[1]) && /[a-z]/i.test(m[1]);
+          if (!(/rate/i.test(m[2]) ? /[a-z]/i.test(m[3]) : handle && MAILBOX.test(m[3]))) continue;
+        }
         const squash = (s: string) => s.replace(new RegExp(DOT, 'gi'), '.');
         addEmail(`${squash(m[1])}@${squash(m[3])}.${m[5]}`);
       }
@@ -356,14 +396,31 @@ export function findContacts(input: string, opts: ContactOptions = {}): Contact[
         if (m[0].startsWith('00') && !/[ .\-/()]/.test(m[0])) continue;
         if (d.length >= 9 && new Set(d).size > 2 && isValidPhone(plus)) add('phone', canonicalPhone(plus));
       }
+      if (!opts.raw) {
+        // Known by label or column, so these look at the text with its amounts.
+        for (const p of labelledPhones(text)) add('phone', canonicalPhone(p.digits));
+        for (const p of columnPhones(text)) add('phone', canonicalPhone(p.digits));
+        for (const m of text.matchAll(TWO_HALVES)) addIndian(m[1] + m[2]);
+        for (const m of t.matchAll(AFTER_NAME)) addIndian(m[2]);
+        for (const m of t.matchAll(BEFORE_NAME)) addIndian(m[1]);
+        for (const m of t.matchAll(LANDLINE_91)) {
+          const d = (m[1] + m[2]).replace(/\D/g, '');
+          if (d.length === 10) add('phone', `0${d}`);
+        }
+        if (!opts.printed) for (const re of [ODD_GROUPS, COMMA_SPLIT]) for (const m of t.matchAll(re)) addIndian(m[0]);
+      }
       for (const m of phoneMatches(US_FORMAT, t, opts.printed)) if (!isAmount(m, t) && isValidPhone(m[0])) add('phone', canonicalPhone(m[0]));
     }
     if (/\b(?:nine|eight|seven|six|nau|aath|saat|double|triple)\b/i.test(text)) {
       for (const m of text.matchAll(SPELLED)) addIndian(spelledDigits(m[0]));
     }
+    const view = shown || opts.raw ? null : withoutTags(text);
+    if (view) scan(view, 2, true);
     if (depth < 2) for (const blob of decodedBlobs(text)) scan(blob, depth + 1);
   };
   scan(input, 0);
+  // Worksheets and large files: the heading may be far from, or outside, the text at hand.
+  if (!opts.raw && !opts.exact && (opts.tables || opts.columns)) for (const d of columns().listed) add('phone', canonicalPhone(d));
   return [...seen.values()];
 }
 
@@ -396,7 +453,20 @@ export function replaceContacts(text: string, token: (kind: ContactKind, value: 
     const found = findContacts(raw, { exact: true })[0];
     return found ? token(found.kind, found.value) : raw;
   };
-  let t = normalise(text).replace(EMAIL, swap).replace(LOOSE_EMAIL, swap);
-  for (const re of [INTERNATIONAL, IN_PLUS, IN_MOBILE, PAIRED, FLOAT_PHONE, SCI_PHONE, LABELLED, LABELLED_LANDLINE, SPACED_DIGITS, IN_LANDLINE, US_FORMAT]) t = t.replace(re, swap);
+  const plain = normalise(text);
+  let t = '';
+  let from = 0;
+  for (const p of [...columnPhones(plain), ...labelledPhones(plain)].sort((a, b) => a.at - b.at)) {
+    if (p.at < from) continue;
+    t += plain.slice(from, p.at) + token('phone', canonicalPhone(p.digits));
+    from = p.at + p.length;
+  }
+  t += plain.slice(from);
+  t = t
+    .replace(EMAIL_THEN_NUMBER, '$1 $2')
+    .replace(AFTER_NAME, '$1 $2')
+    .replace(BEFORE_NAME, '$1 $2')
+    .replace(EMAIL, swap).replace(LOOSE_EMAIL, swap);
+  for (const re of [INTERNATIONAL, IN_PLUS, IN_MOBILE, PAIRED, FLOAT_PHONE, SCI_PHONE, LABELLED, LABELLED_LANDLINE, TWO_HALVES, ODD_GROUPS, COMMA_SPLIT, LANDLINE_91, SPACED_DIGITS, IN_LANDLINE, US_FORMAT]) t = t.replace(re, swap);
   return t;
 }

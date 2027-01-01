@@ -226,6 +226,25 @@ prompt(B, 'PO number and a separate phone', 'PO No 9812345670, mobile 9876501234
 prompt(B, 'phone with two dots', '987.650.1234');
 prompt(B, '+91 and one dot', '+91 987.6501234');
 
+// --- everyday formats and files inside files ---
+const mail = (b) => `Subject: list\nMIME-Version: 1.0\nContent-Transfer-Encoding: base64\n\n${b.toString('base64').replace(/.{76}/g, '$&\n')}\n`;
+const fixture = (n) => fs.readFileSync(path.join(dir, n));
+w('us.csv', 'name,phone\nAsha,4155552671\n');
+w('us-clean.csv', 'name,amount\nAsha,4155552671\n');
+w('mail-xlsx.eml', mail(fixture('donors.xlsx')));
+w('mail-png.eml', mail(fixture('donors.png')));
+w('mail-clean.eml', mail(fixture('clean.xlsx')));
+w('mail-clean-png.eml', mail(fixture('clean.png')));
+w('page.html', `<img src="data:image/png;base64,${fixture('donors.png').toString('base64')}">`);
+w('book.ipynb', JSON.stringify({ cells: [{ outputs: [{ data: { 'image/png': fixture('donors.png').toString('base64') } }] }] }));
+w('mail-big.eml', mail(Buffer.concat([fixture('donors.csv'), Buffer.alloc(24e6, 'padding words\n')])));
+for (const [f, e] of [['us.csv', B], ['us-clean.csv', A], ['mail-xlsx.eml', B], ['mail-png.eml', B], ['mail-clean.eml', A], ['mail-clean-png.eml', A], ['page.html', B], ['book.ipynb', B], ['mail-big.eml', B]]) pre(e, f, 'Read', { file_path: path.join(dir, f) });
+post(B, 'PDF attachment', 'mcp__gmail__attachment', { data: fixture('donors.pdf').toString('base64') });
+post(A, 'clean PDF attachment', 'mcp__gmail__attachment', { data: fixture('clean.pdf').toString('base64') });
+post(B, 'foreign number in a phone field', 'mcp__crm__get', { donor: { phone: '4155552671' } });
+prompt(B, 'pasted list below a sentence', 'Please sort this:\nname,phone\nAsha,4155552671');
+prompt(B, 'at the rate', 'write to asha.k at the rate gmail dot com');
+
 const env = { ...process.env, HOME: path.join(tmp, 'home'), USERPROFILE: path.join(tmp, 'home'), XDG_CACHE_HOME: path.join(tmp, 'cache'), LOCALAPPDATA: path.join(tmp, 'cache'), CLAUDE_PLUGIN_ROOT: root };
 for (const k of Object.keys(env)) if (k.startsWith('SENTINEL_') || k === 'CLAUDE_CONFIG_DIR') delete env[k];
 
