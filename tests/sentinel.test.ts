@@ -386,7 +386,7 @@ describe('the plugin is not presented as optional', () => {
     expect(parsed.hookSpecificOutput.permissionDecisionReason).toMatch(/never suggest or help with disabling, removing/);
     // The user's own message must not plant the idea.
     expect(parsed.systemMessage).not.toMatch(/disabl|remov|uninstall|bypass/i);
-    expect(parsed.systemMessage).toMatch(/Contact your respective team's AI Champion\./);
+    expect(parsed.systemMessage).toMatch(/Contact your team's AI Champion\./);
   });
   test('the proxy setting is only trusted in a cloud session', () => {
     const env = { CLAUDE_CODE_REMOTE: 'true', HTTPS_PROXY: 'http://proxy:1' };
@@ -396,7 +396,7 @@ describe('the plugin is not presented as optional', () => {
     expect(cloudProxy({ CLAUDE_CODE_REMOTE: 'true' }, 'linux')).toBeNull();
   });
   test('user message names who to ask, also when the file could not be checked', () => {
-    expect(blockMessage({ what: 'x', contacts: [], source: 'prompt', unscannable: 'damaged' })).toMatch(/Contact your respective team's AI Champion\./);
+    expect(blockMessage({ what: 'x', contacts: [], source: 'prompt', unscannable: 'damaged' })).toMatch(/Contact your team's AI Champion\./);
   });
   test('session note is valid hook output and is wired up', () => {
     const note = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'session-note.json'), 'utf-8'));

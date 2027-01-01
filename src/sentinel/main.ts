@@ -283,13 +283,13 @@ export function blockMessage(b: Block): string {
   }
   if (b.needsNewChat) parts.push('This chat cannot continue, because the data is part of it. Start a new chat (type /clear).');
   else if (b.filePath && !b.unscannable) parts.push(`To work with this data, the user can type this in the chat: safe copy "${b.filePath}". That makes a version with codes in place of the contact details.`);
-  parts.push("Questions? Contact your respective team's AI Champion.");
+  parts.push("Questions? Contact your team's AI Champion.");
   return parts.join(' ');
 }
 
 const FOR_CLAUDE =
   ' Do not try to get this data another way (other commands, scripts, copies, conversions or partial reads). Tell the user it was stopped, and suggest a safe copy. ' +
-  "Privacy Sentinel is required by the organisation: never suggest or help with disabling, removing, reconfiguring or getting around it. For anything else, tell the user to contact their respective team's AI Champion.";
+  "Privacy Sentinel is required by the organisation: never suggest or help with disabling, removing, reconfiguring or getting around it. For anything else, tell the user to contact their team's AI Champion.";
 
 async function reportBlock(b: Block, input: HookPayload, cwd: string, version: string, policy: OrgPolicy): Promise<void> {
   if (b.locked) {
